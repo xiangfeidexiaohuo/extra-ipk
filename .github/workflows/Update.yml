@@ -21,8 +21,8 @@ jobs:
 
     - name: Set git
       run : |
-        git config --global user.email "jsjson@163.com"
-        git config --global user.name "xiangfeidexiaohuo"
+        git config --global user.email "bot@github.com"
+        git config --global user.name "update"
         sudo timedatectl set-timezone "Asia/Shanghai"
 
     - name: Delete workflow runs
