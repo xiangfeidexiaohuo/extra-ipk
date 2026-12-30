@@ -312,6 +312,8 @@ if DEFAULT_DNS_GROUP then
 		-- 代理仍禁止写入缓存，去掉会被直连继承且无法反向覆盖的过期缓存限制。
 		domain_rules_str = domain_rules_str .. " -no-cache -rr-ttl-min 1 -speed-check-mode none -d no"
 		domain_rules_str = domain_rules_str .. " -address " .. ((only_global and IS_SHUNT_NODE) and "-6" or (NO_PROXY_IPV6 == "1" and "#6" or "-6"))
+	elseif DEFAULT_DNS_GROUP == AUTO_GROUP then
+		domain_rules_str = domain_rules_str .. " -rr-ttl-min 1"
 	end
 	table.insert(config_lines, domain_rules_str)
 end
