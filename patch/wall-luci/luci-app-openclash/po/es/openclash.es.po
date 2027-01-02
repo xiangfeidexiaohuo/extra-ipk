@@ -3519,6 +3519,18 @@ msgstr "Dirección"
 msgid "Timeout"
 msgstr "Tiempo de espera"
 
+msgid "Request timeout"
+msgstr "Tiempo agotado"
+
+msgid "Query failed"
+msgstr "Error de consulta"
+
+msgid "Rate limited"
+msgstr "Límite de API"
+
+msgid "Click to retry"
+msgstr "Reintentar"
+
 msgid "Enter custom User-Agent"
 msgstr "Introduce un User-Agent personalizado"
 
@@ -4306,7 +4318,28 @@ msgid "Local Module"
 msgstr "Módulo local"
 
 msgid "New Module"
-msgstr "Añadir módulo"
+msgstr "Nuevo módulo"
+
+msgid "New Config"
+msgstr "Nuevo archivo"
+
+msgid "Config Files"
+msgstr "Archivos"
+
+msgid "Current"
+msgstr "Actual"
+
+msgid "Local File"
+msgstr "Local"
+
+msgid "Sub File"
+msgstr "Suscripción"
+
+msgid "Delete Config"
+msgstr "Eliminar archivo"
+
+msgid "Are you sure you want to delete this config file and its subscription info?"
+msgstr "¿Seguro que desea eliminar este archivo de configuración y su información de suscripción?"
 
 msgid "Module Name"
 msgstr "Nombre del módulo"
@@ -4369,7 +4402,7 @@ msgid "Detected architecture"
 msgstr "Arquitectura detectada"
 
 msgid "No config files found"
-msgstr "No se encontraron archivos de configuración"
+msgstr "No hay archivos"
 
 msgid "Current config"
 msgstr "Configuración actual"
@@ -6114,8 +6147,8 @@ msgstr "Restaure la configuración desde una copia de seguridad completa o una q
 msgid "Format: one User-Agent, or multiple client identifiers separated by spaces (combined UA); auto uses all preset UAs combined"
 msgstr "Formato: un User-Agent, o varios identificadores de cliente separados por espacios (UA combinado); auto usa la combinación de todos los UA predefinidos"
 
-msgid "Auto combines all preset UAs first, then tries each in order. Presets and Custom use a fixed UA."
-msgstr "Auto combina todos los UA predefinidos y luego prueba cada uno en orden. Los predefinidos y Personalizado usan un UA fijo."
+msgid "Auto mode is recommended; other presets or Custom now use a fixed UA request"
+msgstr "Se recomienda el modo automático; ahora los demás predefinidos o Personalizado usan una solicitud con UA fijo"
 
 msgid "extracts Clash dns/hosts or converts Surge, Stash, Shadowrocket, and Loon modules"
 msgstr "extrae dns/hosts de Clash o convierte módulos de Surge, Stash, Shadowrocket y Loon"

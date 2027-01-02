@@ -3530,6 +3530,18 @@ msgstr "地址"
 msgid "Timeout"
 msgstr "超时"
 
+msgid "Request timeout"
+msgstr "请求超时"
+
+msgid "Query failed"
+msgstr "查询失败"
+
+msgid "Rate limited"
+msgstr "请求受限"
+
+msgid "Click to retry"
+msgstr "点击重试"
+
 msgid "Enter custom User-Agent"
 msgstr "输入自定义 User-Agent"
 
@@ -4321,6 +4333,27 @@ msgstr "本地模块"
 
 msgid "New Module"
 msgstr "添加新模块"
+
+msgid "New Config"
+msgstr "新建配置"
+
+msgid "Config Files"
+msgstr "配置文件"
+
+msgid "Current"
+msgstr "当前"
+
+msgid "Local File"
+msgstr "本地配置"
+
+msgid "Sub File"
+msgstr "订阅配置"
+
+msgid "Delete Config"
+msgstr "删除配置"
+
+msgid "Are you sure you want to delete this config file and its subscription info?"
+msgstr "确定要删除此配置文件及其订阅信息吗？"
 
 msgid "Module Name"
 msgstr "模块名称"
@@ -6122,8 +6155,8 @@ msgstr "请使用完整备份或不含内核的备份恢复设置"
 msgid "Format: one User-Agent, or multiple client identifiers separated by spaces (combined UA); auto uses all preset UAs combined"
 msgstr "格式：单个 User-Agent，或以空格分隔的多个客户端标识（组合 UA）；auto 使用全部预置 UA 的组合值"
 
-msgid "Auto combines all preset UAs first, then tries each in order. Presets and Custom use a fixed UA."
-msgstr "自动模式先合并全部预置 UA，再逐项尝试；预设或自定义使用固定 UA。"
+msgid "Auto mode is recommended; other presets or Custom now use a fixed UA request"
+msgstr "推荐自动模式，现在其他预设或自定义时使用固定 UA 请求"
 
 msgid "extracts Clash dns/hosts or converts Surge, Stash, Shadowrocket, and Loon modules"
 msgstr "提取 Clash 的 dns/hosts，或转换 Surge、Stash、Shadowrocket、Loon 模块"

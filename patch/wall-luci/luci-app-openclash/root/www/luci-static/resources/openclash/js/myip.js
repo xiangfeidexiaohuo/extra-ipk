@@ -52,10 +52,18 @@
         window.open(url2);
     }
     const $$ = document;
-    var ip_ipip_ip;
-    var ip_ipsb_ip;
-    var ip_pcol_ip;
-    var ip_ipify_ip;
+    var IP_SOURCES = {
+        pcol: { id: 'ip-pcol', geo: 'ip-pcol-geo' },
+        ipip: { id: 'ip-ipip', geo: 'ip-ipip-geo' },
+        ipsb: { id: 'ip-ipsb', geo: 'ip-ipsb-geo' },
+        ipify: { id: 'ip-ipify', geo: 'ip-ipify-geo' }
+    };
+    var IP_SOURCE_KEYS = ['pcol', 'ipip', 'ipsb', 'ipify'];
+    var IP_QUERY_TIMEOUT_MS = 8000;
+    var IP_RETRY_DELAY_MS = 4000;
+    var IP_LIMIT_COOLDOWN_MS = 60000;
+    var IP_LIMIT_COOLDOWN_MAX_MS = 300000;
+    var ipQueries = {};
 
     var INTERVAL = {
         HTTP_CHECK_MIN: 20 * 1000,   // accessibility check
@@ -112,8 +120,7 @@
         if (refresh_ip) { refresh_ip.stop(); refresh_ip = null; }
         if (!ApiCredentialManager.isValid() || localStorage.getItem('privacy_my_ip') === 'true') return;
         refresh_ip = ApiCredentialManager.createPoller(function(next) {
-            if (use_router_mode) get_router_ip_info();
-            else myip_Load();
+            ipLoadAll({});
             next(ocRandomInterval(INTERVAL.IP_CHECK_MIN, INTERVAL.IP_CHECK_MAX));
         }, { interval: function() { return ocRandomInterval(INTERVAL.IP_CHECK_MIN, INTERVAL.IP_CHECK_MAX); } });
         refresh_ip.start(false);
@@ -123,10 +130,11 @@
         if (refresh_http) { refresh_http.stop(); refresh_http = null; }
         stopUnlockTimers();
         if (refresh_ip) { refresh_ip.stop(); refresh_ip = null; }
+        ipClearRetryTimers();
     }
 
     function abortAllRequests() {
-        if (ipCheckXHR) { try { ipCheckXHR.abort(); } catch(e) {} ipCheckXHR = null; }
+        ipAbortRequests();
         if (httpCheckXHR) { try { httpCheckXHR.abort(); } catch(e) {} httpCheckXHR = null; }
         unlock_abort_checks();
     }
@@ -171,6 +179,7 @@
     }
 
     function resetMyipIpHtml() {
+        ipClearVisualState();
         ['ip-ipip', 'ip-ipify', 'ip-pcol', 'ip-ipsb'].forEach(function(id) {
             var el = document.getElementById(id);
             if (!el) return;
@@ -246,6 +255,7 @@
     var refresh_http;
     var refresh_ip;
     var ipCheckXHR = null;
+    var ipRetryXHRs = {};
     var httpCheckXHR = null;
     function querying_html() {
         return ocSpinnerRow('<%:Querying...%>');
@@ -484,18 +494,24 @@
 
     let random = parseInt(Math.random() * 100000000);
     let IP = {
-        get: (url, type) =>
-            ApiCredentialManager.fetch(url, { method: 'GET', ocAllowInvalid: true, ocPriority: 3 }).then((resp) => {
-                if (type === 'text')
-                    return Promise.all([resp.ok, resp.status, resp.text(), resp.headers]);
-                else {
-                    return Promise.all([resp.ok, resp.status, resp.json(), resp.headers]);
+        get: (url, type) => ApiCredentialManager.fetch(url, {
+            method: 'GET',
+            ocAllowInvalid: true,
+            ocPriority: 3,
+            timeout: IP_QUERY_TIMEOUT_MS
+        }).then((resp) => resp.text().then((text) => {
+            var data = text;
+            if (type === 'json') {
+                try {
+                    data = JSON.parse(text);
+                } catch (e) {
+                    throw ipHttpError(resp.status, text);
                 }
-            }).then(([ok, status, data, headers]) => {
-                if (!ok) throw new Error('HTTP ' + status);
-                return { ok, status, data, headers };
-            }),
-        parseIPIpip: (ip, elID) => {
+            }
+            if (!resp.ok) throw ipHttpError(resp.status, data);
+            return { ok: resp.ok, status: resp.status, data: data, headers: resp.headers };
+        })),
+        parseIPIpip: (ip, key, seq) => {
             const v4 = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]\\d|\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]\\d|\\d)){3}';
             const v4Exact = new RegExp(`^${v4}$`);
             const anonymizedIp = (() => {
@@ -507,92 +523,133 @@
             })();
 
             ApiCredentialManager.fetch(`https://api.ip.sb/geoip/${anonymizedIp}`, {
-            referrerPolicy: 'no-referrer-when-downgrade',
-            ocAllowInvalid: true,
-            ocPriority: 3
-            }).then(r => r.json())
-            .then(resp => {
-                if ( resp.country && resp.country != '' && resp.isp && resp.isp != '' ) {
-                    $$.getElementById(elID).innerHTML = resp.country + ' ' + resp.isp;
+                referrerPolicy: 'no-referrer-when-downgrade',
+                ocAllowInvalid: true,
+                ocPriority: 3,
+                timeout: IP_QUERY_TIMEOUT_MS
+            }).then(r => {
+                if (!r.ok) throw ipHttpError(r.status, '');
+                return r.json();
+            }).then(resp => {
+                if (resp && resp.country && resp.country !== '' && resp.isp && resp.isp !== '') {
+                    ipApplyGeo(key, resp.country + ' ' + resp.isp, seq);
+                    return;
                 }
-                else {
-                    ApiCredentialManager.fetch(`https://qqwry.api.skk.moe/${anonymizedIp}`, {
+                throw new Error('missing geo');
+            }).catch(function() {
+                return ApiCredentialManager.fetch(`https://qqwry.api.skk.moe/${anonymizedIp}`, {
                     referrerPolicy: 'no-referrer-when-downgrade',
                     ocAllowInvalid: true,
-                    ocPriority: 3
-                    }).then(r => r.json())
-                    .then(resp => {
-                        if ( resp.geo.indexOf('skk.moe') == -1 ) {
-                            $$.getElementById(elID).innerHTML = resp.geo;
-                        }
-                        else {
-                            $$.getElementById(elID).innerHTML = 'Unknown';
-                        }
-                    }).catch(function() {})
-                }
-            }).catch(function() {})
+                    ocPriority: 3,
+                    timeout: IP_QUERY_TIMEOUT_MS
+                }).then(r => {
+                    if (!r.ok) throw ipHttpError(r.status, '');
+                    return r.json();
+                }).then(resp => {
+                    var geo = resp && typeof resp.geo === 'string' && resp.geo.indexOf('skk.moe') === -1 ? resp.geo : '<%:Unknown%>';
+                    ipApplyGeo(key, geo, seq);
+                }).catch(function() {});
+            });
         },
-        getPcolIP: () => {
+        getPcolIP: (seq) => {
             document.querySelectorAll('script[data-pcol]').forEach(function(el) {
                 el.parentNode.removeChild(el);
             });
             window.IPCallBack = null;
-
+            var finished = false;
             var script = document.createElement('script');
+            var timer = setTimeout(function() { fail('timeout'); }, IP_QUERY_TIMEOUT_MS);
+            function cleanup() {
+                if (timer) { clearTimeout(timer); timer = null; }
+                script.onload = null;
+                script.onerror = null;
+                if (script.parentNode) script.parentNode.removeChild(script);
+            }
+            function fail(kind) {
+                if (finished) return;
+                finished = true;
+                cleanup();
+                if (ipState('pcol').seq !== seq) return;
+                ipHandleFailure('pcol', kind);
+            }
+            window.IPCallBack = function(data) {
+                if (finished) return;
+                if (!data || !data.ip) {
+                    fail(ipLooksLimited(data) ? 'limited' : 'error');
+                    return;
+                }
+                finished = true;
+                cleanup();
+                if (ipState('pcol').seq !== seq) return;
+                var geo = [];
+                if (data.pro) geo.push(data.pro);
+                if (data.city) geo.push(data.city);
+                if (data.addr) {
+                    var ispMatch = data.addr.match(/\s(\S+)$/);
+                    if (ispMatch) geo.push(ispMatch[1]);
+                }
+                ipApplyResult('pcol', data.ip, geo.join(' '), true);
+            };
+            script.onload = function() {
+                if (!finished) fail('error');
+            };
+            script.onerror = function() {
+                fail('error');
+            };
             script.setAttribute('data-pcol', '');
             script.src = 'https://whois.pconline.com.cn/ipJson.jsp?z=' + random;
-            window.IPCallBack = function(data) {
-                if (data && data.ip) {
-                    $$.getElementById('ip-pcol').innerHTML = localStorage.getItem('privacy_my_ip') == 'true' ? '***.***.***.***' : data.ip;
-                    var geo = [];
-                    if (data.pro) geo.push(data.pro);
-                    if (data.city) geo.push(data.city);
-                    if (data.addr) {
-                        var ispMatch = data.addr.match(/\s(\S+)$/);
-                        if (ispMatch) geo.push(ispMatch[1]);
-                    }
-                    $$.getElementById('ip-pcol-geo').innerHTML = geo.join(' ');
-                }
-                addTitleOnOverflow();
-            };
             document.head.appendChild(script);
         },
-        getIpipIP: () => {
+        getIpipIP: (seq) => {
             IP.get(`https://myip.ipip.net?z=${random}`, 'text')
             .then(resp => {
-                if (!resp || !resp.data) return;
+                if (ipState('ipip').seq !== seq) return;
+                if (!resp || typeof resp.data !== 'string') {
+                    ipHandleFailure('ipip', 'error');
+                    return;
+                }
                 const ipMatch = resp.data.match(/当前 IP：([0-9A-Fa-f:.]+)/);
                 const geoMatch = resp.data.match(/来自于：(.+)/);
-
                 if (ipMatch && geoMatch) {
-                    $$.getElementById('ip-ipip').innerHTML = localStorage.getItem('privacy_my_ip') == 'true' ? '***.***.***.***' : ipMatch[1];
-                    $$.getElementById('ip-ipip-geo').innerHTML = geoMatch[1].trim();
-                    addTitleOnOverflow();
+                    ipApplyResult('ipip', ipMatch[1], geoMatch[1].trim(), true);
+                } else {
+                    ipHandleFailure('ipip', ipLooksLimited(resp.data) ? 'limited' : 'error');
                 }
-            }).catch(function() {})
+            }).catch(err => {
+                if (ipState('ipip').seq === seq) ipHandleFailure('ipip', ipErrorKind(err));
+            });
         },
-        getIpifyIP: () => {
+        getIpifyIP: (seq) => {
             IP.get(`https://api.ipify.org/?format=json&z=${random}`, 'json')
             .then(resp => {
-                if (!resp || !resp.data) return;
-                $$.getElementById('ip-ipify').innerHTML = localStorage.getItem('privacy_my_ip') == 'true' ? '***.***.***.***' : resp.data.ip;
-                return resp.data.ip;
-            })
-            .then(ip => {
-                if (ip) {
-                    IP.parseIPIpip(ip, 'ip-ipify-geo');
-                    addTitleOnOverflow();
+                if (ipState('ipify').seq !== seq) return;
+                var ip = resp && resp.data && typeof resp.data.ip === 'string' ? resp.data.ip : '';
+                if (!ip) {
+                    ipHandleFailure('ipify', ipLooksLimited(resp && resp.data) ? 'limited' : 'error');
+                    return;
                 }
-            }).catch(function() {})
+                ipApplyResult('ipify', ip, '', true);
+                IP.parseIPIpip(ip, 'ipify', seq);
+            }).catch(err => {
+                if (ipState('ipify').seq === seq) ipHandleFailure('ipify', ipErrorKind(err));
+            });
         },
-        getIpsbIP: () => {
-            ApiCredentialManager.fetch(`https://api.ip.sb/geoip?z=${random}`, { ocAllowInvalid: true, ocPriority: 3 })
-                .then(response => response.json())
-                .then(data => {
-                    $$.getElementById('ip-ipsb').innerHTML = localStorage.getItem('privacy_my_ip') == 'true' ? '***.***.***.***' : data.ip;
-                    $$.getElementById('ip-ipsb-geo').innerHTML = `${data.country} ${data.isp}`;
-                    addTitleOnOverflow();
-                }).catch(function() {})
+        getIpsbIP: (seq) => {
+            IP.get(`https://api.ip.sb/geoip?z=${random}`, 'json')
+            .then(resp => {
+                if (ipState('ipsb').seq !== seq) return;
+                var data = resp && resp.data;
+                if (!data || typeof data.ip !== 'string' || !data.ip) {
+                    ipHandleFailure('ipsb', ipLooksLimited(data) ? 'limited' : 'error');
+                    return;
+                }
+                var geo = [];
+                if (typeof data.country === 'string' && data.country) geo.push(data.country);
+                if (typeof data.isp === 'string' && data.isp) geo.push(data.isp);
+                ipApplyResult('ipsb', data.ip, geo.join(' '), true);
+            }).catch(err => {
+                if (ipState('ipsb').seq === seq) ipHandleFailure('ipsb', ipErrorKind(err));
+            });
         }
     };
 
@@ -1672,13 +1729,399 @@
         }
     }
 
-    function myip_Load()
-    {
-        IP.getPcolIP();
-        IP.getIpipIP();
-        IP.getIpifyIP();
-        IP.getIpsbIP();
-    };
+    function ipState(key) {
+        if (!ipQueries[key]) {
+            ipQueries[key] = {
+                status: 'idle',
+                ip: '',
+                geoText: '',
+                seq: 0,
+                retryTimer: null,
+                retryAt: 0,
+                autoRetried: false,
+                limitCount: 0
+            };
+        }
+        return ipQueries[key];
+    }
+
+    function ipElements(key) {
+        var source = IP_SOURCES[key];
+        return {
+            addr: $$.getElementById(source.id),
+            geo: $$.getElementById(source.geo)
+        };
+    }
+
+    function ipIsPrivacy() {
+        return localStorage.getItem('privacy_my_ip') === 'true';
+    }
+
+    function ipClearTimer(state) {
+        if (state.retryTimer) {
+            clearTimeout(state.retryTimer);
+            state.retryTimer = null;
+        }
+    }
+
+    function ipLooksLimited(data) {
+        var text = '';
+        if (typeof data === 'string') text = data;
+        else if (data) {
+            try { text = JSON.stringify(data); } catch (e) {}
+        }
+        return /too many requests|rate.?limit|limit exceeded/i.test(text);
+    }
+
+    function ipErrorKind(err) {
+        var status = err && err.status;
+        var data = err && err.data;
+        if (err && err.ipKind) return err.ipKind;
+        if (err && err.name === 'TimeoutError') return 'timeout';
+        if (status === 429 || ipLooksLimited(data)) return 'limited';
+        return 'error';
+    }
+
+    function ipHttpError(status, data) {
+        var err = new Error('HTTP ' + status);
+        err.status = status;
+        err.data = data;
+        err.ipKind = (status === 429 || ipLooksLimited(data)) ? 'limited' : 'error';
+        return err;
+    }
+
+    function ipDecodeGeo(geo, raw) {
+        if (!geo) return '';
+        if (!raw) return geo;
+        try {
+            // decode percent-encoded GBK bytes without UTF-8 validation
+            // (decodeURIComponent rejects non-UTF-8 bytes like %b9)
+            var latin1 = geo.replace(/%([0-9A-Fa-f]{2})/g, function(_, h) {
+                return String.fromCharCode(parseInt(h, 16));
+            });
+            var rawBytes = Uint8Array.from(latin1, function(c) { return c.charCodeAt(0); });
+            return new TextDecoder('gbk').decode(rawBytes);
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function ipClearVisualState() {
+        IP_SOURCE_KEYS.forEach(function(key) {
+            var els = ipElements(key);
+            if (els.addr) els.addr.className = 'myip-ip-addr';
+            if (els.geo) els.geo.className = 'myip-ip-geo';
+        });
+    }
+
+    function ipRender(key) {
+        var state = ipState(key);
+        var els = ipElements(key);
+        var privacy = ipIsPrivacy();
+        var label;
+        var btn;
+        if (!els.addr || !els.geo) return;
+        els.addr.className = 'myip-ip-addr';
+        els.geo.className = 'myip-ip-geo';
+        if (state.status === 'loading' || state.status === 'idle') {
+            if (privacy) els.addr.textContent = '***.***.***.***';
+            else els.addr.innerHTML = querying_html();
+            els.geo.textContent = '';
+            addTitleOnOverflow();
+            return;
+        }
+        if (state.status === 'ok') {
+            els.addr.textContent = privacy ? '***.***.***.***' : (state.ip || '--');
+            els.geo.textContent = state.geoText || '';
+            addTitleOnOverflow();
+            return;
+        }
+        label = state.status === 'timeout' ? '<%:Request timeout%>' : (state.status === 'limited' ? '<%:Rate limited%>' : '<%:Query failed%>');
+        els.addr.textContent = label;
+        els.addr.classList.add('ip-failed');
+        els.geo.textContent = '';
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'myip-ip-retry-btn';
+        btn.textContent = '<%:Click to retry%>';
+        els.geo.appendChild(btn);
+        addTitleOnOverflow();
+    }
+
+    function ipApplyResult(key, ip, geoText, hasGeo) {
+        var state = ipState(key);
+        ipClearTimer(state);
+        if (ip !== undefined) state.ip = ip;
+        if (hasGeo) state.geoText = geoText || '';
+        state.status = 'ok';
+        state.retryAt = 0;
+        state.limitCount = 0;
+        state.autoRetried = false;
+        myipDisplaySnapshot = null;
+        ipRender(key);
+    }
+
+    function ipApplyGeo(key, geoText, seq) {
+        var state = ipState(key);
+        if (seq !== undefined && state.seq !== seq) return;
+        state.geoText = geoText || '';
+        myipDisplaySnapshot = null;
+        if (state.status === 'ok') ipRender(key);
+    }
+
+    function ipHandleFailure(key, kind) {
+        var state = ipState(key);
+        var cooldown;
+        ipClearTimer(state);
+        state.ip = '';
+        state.geoText = '';
+        if (kind === 'limited') {
+            state.status = 'limited';
+            state.limitCount = (state.limitCount || 0) + 1;
+            cooldown = Math.min(IP_LIMIT_COOLDOWN_MS * Math.pow(2, state.limitCount - 1), IP_LIMIT_COOLDOWN_MAX_MS);
+            state.retryAt = Date.now() + cooldown;
+            state.retryTimer = setTimeout(function() { ipAutoRetry(key); }, cooldown);
+        } else {
+            state.status = kind === 'timeout' ? 'timeout' : 'error';
+            state.retryAt = 0;
+            if (!state.autoRetried) {
+                state.autoRetried = true;
+                state.retryTimer = setTimeout(function() { ipAutoRetry(key); }, IP_RETRY_DELAY_MS);
+            }
+        }
+        ipRender(key);
+    }
+
+    function ipSyncRetryTimers() {
+        var now = Date.now();
+        IP_SOURCE_KEYS.forEach(function(key) {
+            var state = ipState(key);
+            if (state.retryTimer) return;
+            if (state.status === 'limited' && state.retryAt > now) {
+                state.retryTimer = setTimeout(function() { ipAutoRetry(key); }, state.retryAt - now);
+            }
+        });
+    }
+
+    function ipClearRetryTimers() {
+        IP_SOURCE_KEYS.forEach(function(key) { ipClearTimer(ipState(key)); });
+    }
+
+    function ipAbortRequests() {
+        if (ipCheckXHR) { try { ipCheckXHR.abort(); } catch(e) {} ipCheckXHR = null; }
+        Object.keys(ipRetryXHRs).forEach(function(key) {
+            try { ipRetryXHRs[key].abort(); } catch(e) {}
+            delete ipRetryXHRs[key];
+        });
+        ipClearRetryTimers();
+    }
+
+    function ipResetRetryState() {
+        ipAbortRequests();
+        IP_SOURCE_KEYS.forEach(function(key) {
+            var state = ipState(key);
+            state.retryAt = 0;
+            state.limitCount = 0;
+            state.autoRetried = false;
+        });
+    }
+
+    function ipBeginQuery(key, opts) {
+        var state = ipState(key);
+        ipClearTimer(state);
+        state.seq += 1;
+        state.status = 'loading';
+        state.retryAt = 0;
+        if (!opts.autoRetry) state.autoRetried = false;
+        if (opts.reset) ipRender(key);
+        return state.seq;
+    }
+
+    function ipQueryBrowser(key, opts) {
+        var seq = ipBeginQuery(key, opts || {});
+        if (key === 'pcol') IP.getPcolIP(seq);
+        else if (key === 'ipip') IP.getIpipIP(seq);
+        else if (key === 'ipify') IP.getIpifyIP(seq);
+        else if (key === 'ipsb') IP.getIpsbIP(seq);
+    }
+
+    function ipQueryRouter(keys, opts) {
+        var opts = opts || {};
+        var single = !!opts.single;
+        var seqs = {};
+        var resolved = {};
+        var finalized = false;
+        var url = '/cgi-bin/luci/admin/services/openclash/myip_check';
+        var xhr;
+        if (!keys || !keys.length) return;
+        if (single) {
+            keys.forEach(function(key) {
+                if (ipRetryXHRs[key]) {
+                    try { ipRetryXHRs[key].abort(); } catch(e) {}
+                    delete ipRetryXHRs[key];
+                }
+            });
+        } else if (opts.reset) {
+            ipAbortRequests();
+        }
+        keys.forEach(function(key) { seqs[key] = ipBeginQuery(key, opts); });
+        if (keys.length < IP_SOURCE_KEYS.length) {
+            url += '?services=' + encodeURIComponent(keys.join(','));
+        }
+        function finalize(kind) {
+            if (finalized) return;
+            finalized = true;
+            keys.forEach(function(key) {
+                var state = ipState(key);
+                if (resolved[key] || seqs[key] !== state.seq || state.status !== 'loading') return;
+                resolved[key] = true;
+                ipHandleFailure(key, kind);
+            });
+        }
+        function consumeLine(line, request) {
+            var trimmed = line.trim();
+            var obj;
+            var key;
+            var state;
+            if (!trimmed || myipRequestBlocked(request)) return;
+            try { obj = JSON.parse(trimmed); } catch (e) { return; }
+            if (obj && obj.complete) {
+                finalize('error');
+                return;
+            }
+            key = obj && obj.service;
+            if (!key || !IP_SOURCES[key] || !Object.prototype.hasOwnProperty.call(seqs, key)) return;
+            state = ipState(key);
+            if (seqs[key] !== state.seq) return;
+            update_ip_single(obj);
+            if (ipState(key).status !== 'loading') resolved[key] = true;
+        }
+        xhr = ApiCredentialManager.stream('GET', url, null, {
+            onLine: consumeLine,
+            onLoad: function(request) {
+                if (myipRequestBlocked(request)) return;
+                finalize(request.status === 429 ? 'limited' : 'error');
+            },
+            onTimeout: function(request) {
+                if (myipRequestBlocked(request)) return;
+                finalize('timeout');
+            },
+            onError: function(request) {
+                if (myipRequestBlocked(request)) return;
+                finalize('error');
+            },
+            onLoadEnd: function(request) {
+                if (single) {
+                    keys.forEach(function(key) { if (ipRetryXHRs[key] === request) delete ipRetryXHRs[key]; });
+                } else if (ipCheckXHR === request) {
+                    ipCheckXHR = null;
+                }
+            }
+        }, { ocAllowInvalid: true, ocPriority: 1, ocLane: 'stream', timeout: 35000 });
+        if (single) keys.forEach(function(key) { ipRetryXHRs[key] = xhr; });
+        else ipCheckXHR = xhr;
+    }
+
+    function ipQueryKeys(keys, opts) {
+        var opts = opts || {};
+        var now = Date.now();
+        var target = [];
+        if (!ApiCredentialManager.isValid()) return;
+        (keys || []).forEach(function(key) {
+            var state;
+            if (!IP_SOURCES[key]) return;
+            state = ipState(key);
+            if (!opts.manual && state.retryAt && state.retryAt > now) return;
+            target.push(key);
+        });
+        if (!target.length) {
+            ipSyncRetryTimers();
+            return;
+        }
+        if (use_router_mode) ipQueryRouter(target, opts);
+        else target.forEach(function(key) { ipQueryBrowser(key, opts); });
+        ipSyncRetryTimers();
+    }
+
+    function ipLoadAll(opts) {
+        var opts = opts || {};
+        var now = Date.now();
+        var keys;
+        if (!ApiCredentialManager.isValid()) return;
+        if (!opts.reset && IP_SOURCE_KEYS.some(function(key) { return ipState(key).status === 'loading'; })) {
+            ipSyncRetryTimers();
+            return;
+        }
+        keys = IP_SOURCE_KEYS.filter(function(key) {
+            var state = ipState(key);
+            return !(state.retryAt && state.retryAt > now);
+        });
+        if (!keys.length) {
+            ipSyncRetryTimers();
+            return;
+        }
+        if (use_router_mode) ipQueryRouter(keys, { reset: !!opts.reset });
+        else keys.forEach(function(key) { ipQueryBrowser(key, { reset: !!opts.reset }); });
+        ipSyncRetryTimers();
+    }
+
+    function ipAutoRetry(key) {
+        var state = ipState(key);
+        state.retryTimer = null;
+        if (!ApiCredentialManager.isValid() || document.hidden) return;
+        if (state.status === 'ok' || state.status === 'loading' || state.status === 'idle') return;
+        if (state.retryAt && state.retryAt > Date.now()) {
+            state.retryTimer = setTimeout(function() { ipAutoRetry(key); }, state.retryAt - Date.now());
+            return;
+        }
+        ipQueryKeys([key], { reset: true, autoRetry: true, single: true });
+    }
+
+    function ipRetrySource(key) {
+        var state = ipState(key);
+        if (!ApiCredentialManager.isValid()) return;
+        if (state.status !== 'error' && state.status !== 'timeout' && state.status !== 'limited') return;
+        ipQueryKeys([key], { reset: true, single: true, manual: true });
+    }
+
+    function ipBindRetry() {
+        IP_SOURCE_KEYS.forEach(function(key) {
+            var els = ipElements(key);
+            if (!els.geo || els.geo.getAttribute('data-ip-retry-bound') === '1') return;
+            els.geo.setAttribute('data-ip-retry-bound', '1');
+            els.geo.addEventListener('click', function(ev) {
+                var target = ev.target;
+                if (!target || !target.closest || !target.closest('.myip-ip-retry-btn')) return;
+                ipRetrySource(key);
+            });
+        });
+    }
+
+    function update_ip_single(obj) {
+        var key;
+        var hasGeo;
+        var geoText;
+        var ip;
+        if (!obj || !obj.service || !IP_SOURCES[obj.service]) return;
+        key = obj.service;
+        if (obj.error) {
+            ipHandleFailure(key, obj.error === 'rate_limit' ? 'limited' : (obj.error === 'timeout' ? 'timeout' : 'error'));
+            return;
+        }
+        hasGeo = obj.geo !== undefined;
+        geoText = hasGeo ? ipDecodeGeo(obj.geo, obj.raw) : undefined;
+        ip = obj.ip ? obj.ip : undefined;
+        if (ip === undefined && !hasGeo) return;
+        ipApplyResult(key, ip, geoText, hasGeo);
+    }
+
+    function myip_Load(opts) {
+        ipLoadAll(opts || {});
+    }
+
+    function get_router_ip_info(opts) {
+        ipLoadAll(opts || {});
+    }
 
     function update_eye_icon(isOpen) {
         var eyeIcon = document.getElementById('eye-icon');
@@ -1705,36 +2148,18 @@
             if (refresh_ip) { refresh_ip.stop(); refresh_ip = null; }
             localStorage.setItem('privacy_my_ip', 'true');
             update_eye_icon(false);
-
-            ip_ipip_ip = $$.getElementById('ip-ipip').innerHTML;
-            ip_ipsb_ip = $$.getElementById('ip-ipsb').innerHTML;
-            ip_pcol_ip = $$.getElementById('ip-pcol').innerHTML;
-            ip_ipify_ip = $$.getElementById('ip-ipify').innerHTML;
-            $$.getElementById('ip-ipip').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipsb').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-pcol').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipify').innerHTML = '***.***.***.***';
-            addTitleOnOverflow();
         } else {
             update_eye_icon(true);
             localStorage.removeItem('privacy_my_ip');
-
-            if (ip_ipip_ip && ip_ipsb_ip && ip_pcol_ip && ip_ipify_ip) {
-                $$.getElementById('ip-ipip').innerHTML = ip_ipip_ip;
-                $$.getElementById('ip-ipsb').innerHTML = ip_ipsb_ip;
-                $$.getElementById('ip-pcol').innerHTML = ip_pcol_ip;
-                $$.getElementById('ip-ipify').innerHTML = ip_ipify_ip;
-            } else {
-                if (use_router_mode) {
-                    get_router_ip_info();
-                } else {
-                    myip_Load();
-                }
-            }
-
-            startIpInterval();
-            addTitleOnOverflow();
         }
+        IP_SOURCE_KEYS.forEach(ipRender);
+        if (!isCurrentlyOpen) {
+            startIpInterval();
+            if (IP_SOURCE_KEYS.some(function(key) { return ipState(key).status === 'idle'; })) {
+                ipLoadAll({ reset: true });
+            }
+        }
+        return false;
     };
 
     var use_router_mode = true;
@@ -1778,16 +2203,9 @@
 
     function init_router_mode() {
         if (refresh_ip) { refresh_ip.stop(); refresh_ip = null; }
-
-        if (localStorage.getItem('privacy_my_ip') === 'true') {
-            $$.getElementById('ip-ipip').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipsb').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-pcol').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipify').innerHTML = '***.***.***.***';
-        }
-
+        ipResetRetryState();
         showAllGhosts();
-        get_router_ip_info();
+        ipLoadAll({ reset: true });
         HTTP.runcheck();
 
         startHttpInterval();
@@ -1795,164 +2213,20 @@
     }
 
     function init_browser_mode() {
-        if (localStorage.getItem('privacy_my_ip') === 'true') {
-            $$.getElementById('ip-ipip').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipsb').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-pcol').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipify').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipip-geo').innerHTML = '';
-            $$.getElementById('ip-ipsb-geo').innerHTML = '';
-            $$.getElementById('ip-pcol-geo').innerHTML = '';
-            $$.getElementById('ip-ipify-geo').innerHTML = '';
-        } else {
-            reset_display();
-        }
-
+        ipResetRetryState();
         showAllGhosts();
-        myip_Load();
+        ipLoadAll({ reset: true });
         HTTP.runcheck();
 
         startHttpInterval();
         startIpInterval();
     }
 
-    function get_router_ip_info() {
-        if (!ApiCredentialManager.isValid()) return;
-        if (ipCheckXHR) { try { ipCheckXHR.abort(); } catch(e) {} ipCheckXHR = null; }
-        ipCheckXHR = ApiCredentialManager.stream('GET', '/cgi-bin/luci/admin/services/openclash/myip_check', null, {
-            onLine: function(line, xhr) {
-                if (myipRequestBlocked(xhr)) return;
-                var trimmed = line.trim();
-                if (!trimmed) return;
-                try {
-                    var obj = JSON.parse(trimmed);
-                    if (obj.complete) {
-                        addTitleOnOverflow();
-                        return;
-                    }
-                    update_ip_single(obj);
-                } catch(e) {}
-            },
-            onLoad: function(xhr) {
-                if (myipRequestBlocked(xhr)) return;
-                if (xhr.status !== 200) {
-                    if (!has_ip_cache()) show_querying_state();
-                }
-                addTitleOnOverflow();
-            },
-            onTimeout: function(xhr) {
-                if (myipRequestBlocked(xhr)) return;
-                if (!has_ip_cache()) show_querying_state();
-            },
-            onError: function(xhr) {
-                if (myipRequestBlocked(xhr)) return;
-                if (!has_ip_cache()) show_querying_state();
-            },
-            onLoadEnd: function(xhr) { if (ipCheckXHR === xhr) ipCheckXHR = null; }
-        }, { ocAllowInvalid: true, ocPriority: 1, ocLane: 'stream', timeout: 35000 });
-    }
-
-    function update_ip_single(obj) {
-        if (!obj || !obj.service) return;
-        if (obj.ip || obj.geo) myipDisplaySnapshot = null;
-        var key = obj.service;
-        var isPrivacy = localStorage.getItem('privacy_my_ip') === 'true';
-
-        var fieldMap = {
-            'pcol': { id: 'ip-pcol', geo: 'ip-pcol-geo' },
-            'ipip': { id: 'ip-ipip', geo: 'ip-ipip-geo' },
-            'ipsb': { id: 'ip-ipsb', geo: 'ip-ipsb-geo' },
-            'ipify': { id: 'ip-ipify', geo: 'ip-ipify-geo' }
-        };
-
-        var el = fieldMap[key];
-        if (!el) return;
-
-        if (obj.error) {
-            var curIp = $$.getElementById(el.id).textContent;
-            if (!curIp || curIp === '<%:Querying...%>' || curIp === '***.***.***.***') {
-                $$.getElementById(el.id).innerHTML = (obj.error === 'timeout') ? '<%:Timeout%>' : querying_html();
-            }
-            $$.getElementById(el.geo).innerHTML = '';
-            return;
-        }
-
-        if (obj.ip) {
-            $$.getElementById(el.id).innerHTML = isPrivacy ? '***.***.***.***' : obj.ip;
-        }
-        if (obj.geo) {
-            var geoText = obj.geo;
-            if (obj.raw) {
-                try {
-                    // decode percent-encoded GBK bytes without UTF-8 validation
-                    // (decodeURIComponent rejects non-UTF-8 bytes like %b9)
-                    var latin1 = geoText.replace(/%([0-9A-Fa-f]{2})/g, function(_, h) {
-                        return String.fromCharCode(parseInt(h, 16));
-                    });
-                    var rawBytes = Uint8Array.from(latin1, function(c) { return c.charCodeAt(0); });
-                    geoText = new TextDecoder('gbk').decode(rawBytes);
-                } catch(e) { geoText = ''; }
-            }
-            $$.getElementById(el.geo).innerHTML = geoText;
-        }
-    }
-
-    function has_ip_cache() {
-        const ip_ids = ['ip-ipip', 'ip-ipsb', 'ip-pcol', 'ip-ipify'];
-        for (let id of ip_ids) {
-            let val = document.getElementById(id).textContent;
-            if (
-                val &&
-                val !== '<%:Querying...%>' &&
-                val !== '***.***.***.***'
-            ) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    function show_querying_state() {
-        if (localStorage.getItem('privacy_my_ip') === 'true') {
-            $$.getElementById('ip-ipip').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipsb').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-pcol').innerHTML = '***.***.***.***';
-            $$.getElementById('ip-ipify').innerHTML = '***.***.***.***';
-        } else {
-            $$.getElementById('ip-ipip').innerHTML = querying_html();
-            $$.getElementById('ip-ipsb').innerHTML = querying_html();
-            $$.getElementById('ip-pcol').innerHTML = querying_html();
-            $$.getElementById('ip-ipify').innerHTML = querying_html();
-        }
-        $$.getElementById('ip-ipip-geo').innerHTML = '';
-        $$.getElementById('ip-ipsb-geo').innerHTML = '';
-        $$.getElementById('ip-pcol-geo').innerHTML = '';
-        $$.getElementById('ip-ipify-geo').innerHTML = '';
-    }
-
-    function reset_display() {
-        $$.getElementById('ip-ipip').innerHTML = querying_html();
-        $$.getElementById('ip-ipify').innerHTML = querying_html();
-        $$.getElementById('ip-pcol').innerHTML = querying_html();
-        $$.getElementById('ip-ipsb').innerHTML = querying_html();
-
-        $$.getElementById('ip-ipip-geo').innerHTML = '';
-        $$.getElementById('ip-ipify-geo').innerHTML = '';
-        $$.getElementById('ip-pcol-geo').innerHTML = '';
-        $$.getElementById('ip-ipsb-geo').innerHTML = '';
-    }
-
     function refresh_myip(svgElement) {
         if (!ApiCredentialManager.requireValid()) return false;
         clearAllIntervals();
         if (!myipDisplaySnapshot) myipDisplaySnapshot = captureMyipDisplay();
-        reset_display();
-
-        if (use_router_mode) {
-            get_router_ip_info();
-        } else {
-            myip_Load();
-        }
+        ipLoadAll({ reset: true });
         if (!unlock_view) {
             ACCESS_SLOTS.forEach(function(svc) { updateCheckCard(svc, 'testing'); });
             HTTP.runcheck();
@@ -1967,6 +2241,7 @@
         return false;
     }
     function init_page() {
+        ipBindRetry();
         if (!ApiCredentialManager.isValid()) {
             resetMyipIpHtml();
             resetMyipLatencyTests();
@@ -2042,10 +2317,6 @@
         }
         startIpInterval();
         if (localStorage.getItem('privacy_my_ip') !== 'true') {
-            if (use_router_mode) {
-                get_router_ip_info();
-            } else {
-                myip_Load();
-            }
+            ipLoadAll({});
         }
     });

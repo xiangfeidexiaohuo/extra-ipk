@@ -500,7 +500,7 @@ var Guide = {
             body: function () {
                 return '<p><%:Some providers answer only a specific client%></p>'
                     + '<p><b><%:User-Agent%></b><span class="guide-sep"></span><%:select one here, or choose Custom and enter another%><span class="guide-tag opt"><%:Optional%></span></p>'
-                    + '<p class="guide-tip"><%:Auto combines all preset UAs first, then tries each in order. Presets and Custom use a fixed UA.%></p>';
+                    + '<p class="guide-tip"><%:Auto mode is recommended; other presets or Custom now use a fixed UA request%></p>';
             }
         },
         {
@@ -659,7 +659,7 @@ var Guide = {
         {
             key: 'side',
             title: '<%:Pick a module%>',
-            target: '#overwrite-side-panel',
+            target: '#editor-side-panel',
             place: 'right',
             // a narrow window starts with the list collapsed, this step needs it open
             prepare: function () { Guide.showOverwriteSide(); },
@@ -676,7 +676,7 @@ var Guide = {
         {
             key: 'add',
             title: '<%:New Module%>',
-            target: '#overwrite-new-file',
+            target: '#editor-new-file',
             place: 'right',
             entry: 'module',
             body: function () {
@@ -1271,10 +1271,10 @@ var Guide = {
             var tab = overlay.querySelector('#upload-mode-subscribe');
             return (tab && tab.classList.contains('active')) ? 'subscribe' : 'upload';
         }
-        // the same editor serves the config files too, only the overwrite mode has the side panel
+        // both editor modes show the side panel now, only the overwrite mode owns the tour group
         var editor = document.getElementById('config-editor-overlay');
-        var side = document.getElementById('overwrite-side-panel');
-        if (editor && editor.classList.contains('show') && side && !side.classList.contains('oc-hidden')) return 'overwrite';
+        if (editor && editor.classList.contains('show') &&
+            typeof ConfigEditor !== 'undefined' && ConfigEditor.isOverwrite) return 'overwrite';
         return null;
     },
 
@@ -1828,7 +1828,7 @@ var Guide = {
             return;
         }
         if (kind === 'module') {
-            var add = document.getElementById('overwrite-new-file');
+            var add = document.getElementById('editor-new-file');
             if (add) add.click();
             return;
         }
@@ -1906,8 +1906,8 @@ var Guide = {
 
     // the module list starts collapsed on a narrow screen, its own tour needs it open
     showOverwriteSide: function () {
-        var panel = document.getElementById('overwrite-side-panel');
-        var toggle = document.getElementById('overwrite-side-toggle');
+        var panel = document.getElementById('editor-side-panel');
+        var toggle = document.getElementById('editor-side-toggle');
         if (panel && toggle && panel.classList.contains('rail')) toggle.click();
     },
 

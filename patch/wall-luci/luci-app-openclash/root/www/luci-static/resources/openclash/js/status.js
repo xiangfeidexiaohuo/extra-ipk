@@ -5285,6 +5285,8 @@ var ocLang = window.ocLang || '';
     DarkModeDetector.init();
     ConfigFileManager.init();
 
+    window.ocRefreshConfigList = function() { ConfigFileManager.refreshConfigList(); };
+
     window.addEventListener('oc-overwrite-updated', function() {
         OverwriteSubscribeManager.load(true);
     });

@@ -72,6 +72,7 @@ local MSG = {
 	original_no_select = "only support homemade! the type of group is not select, auto select could not work!",
 	no_unlock_no_select = "not support unlock! the type of group is not select, auto select could not work!",
 	failed_no_select = "unlock test failed! the type of group is not select, auto select could not work!",
+	group_not_select = "the type of group is not select, auto select could not work!",
 
 	original_test_start = "only support homemade! start auto select unlock proxy...",
 	no_unlock_test_start = "not support unlock! start auto select unlock proxy...",
@@ -415,6 +416,9 @@ local function probe_context()
 end
 
 local function write_cache(stream_type, node, value)
+	if not node or node == "" then
+		return
+	end
 	if not value then
 		value = ""
 	end
@@ -425,6 +429,9 @@ local function write_cache(stream_type, node, value)
 end
 
 local function delete_cache(stream_type, node)
+	if not node or node == "" then
+		return
+	end
 	if unlock_cache_info[stream_type] and unlock_cache_info[stream_type][node] then
 		unlock_cache_info[stream_type][node] = nil
 	end
@@ -455,18 +462,25 @@ local function build_proxy_index(info)
 	end
 end
 
+-- Smart returns this sentinel instead of a node while its exit is selected per connection.
+local SMART_DYNAMIC_NODE = "Smart - Select"
+
 local function get_group_now(group)
 	local now
 	local name = group
 	local visited = {}
-	while group_set[name] and not visited[name] do
+	while name and group_set[name] and not visited[name] do
 		visited[name] = true
 		local value = proxy_index[name]
 		if not value then
 			break
 		end
-		now = value.now
-		name = value.now
+		local next_name = value.now
+		if not next_name or next_name == "" or next_name == SMART_DYNAMIC_NODE then
+			return name
+		end
+		now = next_name
+		name = next_name
 	end
 	return now or group
 end
@@ -632,9 +646,12 @@ local function table_sort_by_urltest(t, d)
 	end
 
 	local providers = SYS.exec(string.format('curl -sL -m 5 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s', core_auth(), core_url("/providers/proxies")))
-	if providers then
+	local provider_list = {}
+	if providers and providers ~= "" then
 		providers = JSON.parse(providers)
-		if not providers or not providers.providers then return t end
+		if providers and providers.providers then
+			provider_list = providers.providers
+		end
 	end
 
 	-- Provider nodes are not listed by /proxies, their delay history comes from /providers/proxies,
@@ -645,7 +662,7 @@ local function table_sort_by_urltest(t, d)
 			delay_map[name] = proxy.history[#(proxy.history)].delay
 		end
 	end
-	for _, provider in pairs(providers.providers) do
+	for _, provider in pairs(provider_list) do
 		if provider.proxies and provider.name ~= "default" then
 			for _, proxy in pairs(provider.proxies) do
 				if delay_map[proxy.name] == nil and proxy.history and #(proxy.history) ~= 0 and proxy.history[#(proxy.history)].delay ~= 0 then
@@ -720,9 +737,7 @@ local function get_auth_info()
 	port = get_config("cn_port")
 	passwd = get_config("dashboard_password") or ""
 	ip = FS.lanip(true)
-	if not ip or not port then
-		os.exit(0)
-	end
+	return ip and port
 end
 
 local function close_connections()
@@ -869,11 +884,6 @@ local function sniff_service_chains()
 	return nil
 end
 
-local function auto_get_policy_group()
-	local chains = sniff_service_chains()
-	return chains and chains[#chains]
-end
-
 local function sniff_service_node()
 	local chains = sniff_service_chains()
 	return chains and chains[1] or ""
@@ -881,9 +891,12 @@ end
 
 local function load_proxies()
 	local info = SYS.exec(string.format('curl -sL -m 5 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s', core_auth(), core_url("/proxies")))
-	if info then
-		info = JSON.parse(info)
-		if not info or not info.proxies then os.exit(0) end
+	if not info or info == "" then
+		return nil
+	end
+	info = JSON.parse(info)
+	if not info or not info.proxies then
+		return nil
 	end
 	--save group name
 	build_proxy_index(info)
@@ -934,31 +947,44 @@ end
 local function test_matched_group(value, job)
 	--get groups info
 	group_match_name = value.name
+	local value_node = value.now
+	if not value_node or value_node == "" or value_node == SMART_DYNAMIC_NODE then
+		value_node = value.name
+	end
 	local ctx = get_proxy(value.name, value.name)
-	mark_tested(ctx.now)
+	local probe_node = value_node
+	if not probe_node or probe_node == "" or probe_node == SMART_DYNAMIC_NODE then
+		probe_node = ctx.now
+	end
+	mark_tested(probe_node)
 	--test now proxy
-	local region = proxy_unlock_test(ctx.now)
-	if is_group(ctx.now) then
+	local region = proxy_unlock_test(probe_node)
+	if is_group(probe_node) then
 		job.now = log_prefix()..MSG.group.."【"..ctx.show.."】"
 	else
-		job.now = log_prefix()..MSG.group.."【"..ctx.show.." ➟ "..ctx.now.."】"
+		job.now = log_prefix()..MSG.group.."【"..ctx.show.." ➟ "..probe_node.."】"
 	end
 	if status ~= 2 and status ~= 4 then
-		region = proxy_unlock_test(ctx.now)
+		region = proxy_unlock_test(probe_node)
 	end
-	record_result(status, region)
-	local group_node = get_group_now(value.now)
+	local probe_status = status
+	local probe_region = region
+	record_result(probe_status, probe_region)
+	job.last_group = value.name
+	job.last_status = probe_status
+	job.last_region = probe_region
+	local group_node = get_group_now(value_node)
 	if status == 2 or status == 4 then
 		if region ~= "" then
-			table.insert(job.full_support, {value.now, value.now, group_node, region})
+			table.insert(job.full_support, {value_node, value_node, group_node, region})
 			print(job.now..MSG.full_support.."【"..region.."】")
 			write_cache(type, group_node, region)
 		else
-			table.insert(job.full_support, {value.now, value.now, group_node})
+			table.insert(job.full_support, {value_node, value_node, group_node})
 			print(job.now..MSG.full_support_no_area)
 			write_cache(type, group_node)
 		end
-		if all_test or #nodes_filter(ctx.now) == 0 then
+		if all_test or #nodes_filter(probe_node) == 0 then
 			status = 0
 			return false
 		end
@@ -969,15 +995,15 @@ local function test_matched_group(value, job)
 			end
 		end
 		if status == 2 and type == "Google Service" then
-			write_cache(type, "old_node", ctx.now)
+			write_cache(type, "old_node", probe_node)
 		end
 		return true
 	elseif status == 3 then
 		if region ~= "" then
-			table.insert(job.other_region, {value.now, value.now, group_node, region})
+			table.insert(job.other_region, {value_node, value_node, group_node, region})
 			write_cache(type, group_node, region)
 		else
-			table.insert(job.other_region, {value.now, value.now, group_node})
+			table.insert(job.other_region, {value_node, value_node, group_node})
 			write_cache(type, group_node)
 		end
 		if not all_test then
@@ -995,7 +1021,7 @@ local function test_matched_group(value, job)
 		end
 		return false
 	elseif status == 1 then
-		table.insert(job.original, {value.now, value.now, group_node})
+		table.insert(job.original, {value_node, value_node, group_node})
 		if not all_test then
 			if type == "Netflix" then
 				print(job.now..MSG.original_test_start)
@@ -1257,19 +1283,19 @@ local function find_new_unlock(value, job)
 		if #nodes_filter(node_now) == 0 then
 			return
 		end
-		local region = proxy_unlock_test(node_now)
+		local region
+		if job.last_group == value.name and job.last_status then
+			status = job.last_status
+			region = job.last_region or ""
+		else
+			region = proxy_unlock_test(node_now)
+		end
 		record_result(status, region)
 		if status == 2 then
 			if region ~= "" then
-				if not all_test then
-					print(job.now..MSG.full_support.."【"..region.."】")
-				end
-				print(log_prefix()..MSG.group.."【"..value.name.."】"..MSG.select_success.."【"..node_now.."】"..MSG.area.."【"..region.."】")
+				print(job.now..MSG.full_support.."【"..region.."】"..MSG.group_not_select)
 			else
-				if not all_test then
-					print(job.now..MSG.full_support_no_area)
-				end
-				print(log_prefix()..MSG.group.."【"..value.name.."】"..MSG.select_success.."【"..node_now.."】")
+				print(job.now..MSG.full_support..MSG.group_not_select)
 			end
 		elseif status == 3 then
 			if region ~= "" then
@@ -1367,13 +1393,27 @@ local function find_new_unlock(value, job)
 end
 
 local function unlock_auto_select()
-	--Get ip port and password
-	get_auth_info()
+	if not get_auth_info() then
+		if result_output then
+			print_result(0, "")
+		end
+		os.exit(0)
+	end
 
 	local info = load_proxies()
+	if not info then
+		if result_output then
+			print_result(0, "")
+		end
+		os.exit(0)
+	end
 
-	--try to get group instead of matching the key
-	local auto_get_group = auto_get_policy_group()
+	local chains = sniff_service_chains()
+	local auto_get_group = chains and chains[#chains] or nil
+	if auto_get_group == "" then
+		auto_get_group = nil
+	end
+	local sniffed_node = chains and chains[1] or ""
 	local key_group = build_key_group(auto_get_group)
 
 	local job = {
@@ -1386,11 +1426,15 @@ local function unlock_auto_select()
 	}
 	local group_match = false
 	for _, value in pairs(info.proxies) do
-		--match only once
-		if datamatch(value.name, key_group) then
+		local matched
+		if auto_get_group then
+			matched = value.name == auto_get_group
+		else
+			matched = datamatch(value.name, key_group)
+		end
+		if matched then
 			group_match = true
 			if not test_matched_group(value, job) then
-				--find new unlock
 				find_new_unlock(value, job)
 			end
 		end
@@ -1400,11 +1444,13 @@ local function unlock_auto_select()
 	if not group_match and not auto_get_group then
 		log_info(MSG.group.."【"..key_group.."】"..MSG.no_group_find)
 	end
-	--write cache
 	FS.writefile(unlock_cache_file, JSON.stringify(unlock_cache_info))
 	if result_st and result_output then
 		if not result_node or result_node == "" then
-			result_node = current_service_node() or ""
+			result_node = sniffed_node
+			if not result_node or result_node == "" then
+				result_node = current_service_node() or ""
+			end
 		end
 		print_result(result_st, result_region)
 	end
@@ -1901,6 +1947,9 @@ local function network_test()
 		end
 	end
 	log_error(MSG.err_network)
+	if result_output then
+		print_result(0, "")
+	end
 end
 
 if check_only then

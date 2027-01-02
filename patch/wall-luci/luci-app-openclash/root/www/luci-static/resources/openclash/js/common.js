@@ -1321,6 +1321,28 @@ if (document.readyState === 'loading') {
     ocPortalize();
 }
 
+// CBI forms post to the bare action path; pages driven by ?file= read that query on POST
+// (fs.get_file_path_from_request), so keep it on same-page forms instead of relying on Referer.
+function ocPreserveFileQuery() {
+    if (!/[?&]file=/.test(window.location.search || '')) return;
+    var forms = document.forms || [];
+    for (var i = 0; i < forms.length; i++) {
+        var form = forms[i];
+        if (String(form.getAttribute('method') || '').toLowerCase() !== 'post') continue;
+        var action = form.getAttribute('action');
+        if (!action) continue;
+        var link = document.createElement('a');
+        link.href = action;
+        if (link.pathname !== window.location.pathname || link.search) continue;
+        form.setAttribute('action', link.pathname + window.location.search);
+    }
+}
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ocPreserveFileQuery);
+} else {
+    ocPreserveFileQuery();
+}
+
 // Helpers shared by the config upload dialog and the overwrite module wizard.
 
 function ocFormatSize(bytes) {
@@ -1846,6 +1868,362 @@ function ocEditorIcons(size) {
     };
 }
 
+// ---- Editor side panel (config editor modal and merge editor page) ----
+
+var ocEditorSideKey = 'oc_editor_side_collapsed';
+
+function ocEditorSideStoredState() {
+    try {
+        var stored = window.localStorage.getItem(ocEditorSideKey);
+        if (stored !== '1' && stored !== '0') stored = window.localStorage.getItem('oc_overwrite_side_collapsed');
+        if (stored === '1' || stored === '0') return stored === '1';
+    } catch (e) {}
+    return window.innerWidth < 768;
+}
+
+function ocSetEditorSideCollapsed(panel, toggle, collapsed, persist) {
+    if (!panel) return;
+    panel.classList.toggle('rail', !!collapsed);
+    if (toggle) toggle.title = collapsed ? '<%:Expand%>' : '<%:Collapse%>';
+    if (persist) {
+        try { window.localStorage.setItem(ocEditorSideKey, collapsed ? '1' : '0'); } catch (e) {}
+    }
+}
+
+// Same width steps as the modal: the panel narrows before it starts squeezing the editor.
+function ocWatchEditorSideWidth(container) {
+    if (!container) return;
+    var apply = function() {
+        var w = container.getBoundingClientRect().width;
+        container.classList.toggle('oc-ce-w1', w > 0 && w <= 1040);
+        container.classList.toggle('oc-ce-w2', w > 0 && w <= 860);
+        container.classList.toggle('oc-ce-w3', w > 0 && w <= 700);
+    };
+    apply();
+    if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(apply).observe(container);
+    } else {
+        window.addEventListener('resize', apply);
+    }
+}
+
+// Replaces only the changed span so a refresh keeps the cursor, selection and scroll position.
+function ocApplyEditorContent(view, content) {
+    if (!view || !view.state || !view.state.doc) return false;
+    var oldText = view.state.doc.toString();
+    if (oldText === content) return false;
+    var start = 0;
+    var oldEnd = oldText.length;
+    var newEnd = content.length;
+    var maxPrefix = Math.min(oldEnd, newEnd);
+    while (start < maxPrefix && oldText.charCodeAt(start) === content.charCodeAt(start)) start++;
+    while (oldEnd > start && newEnd > start && oldText.charCodeAt(oldEnd - 1) === content.charCodeAt(newEnd - 1)) {
+        oldEnd--;
+        newEnd--;
+    }
+    view.dispatch({
+        changes: { from: start, to: oldEnd, insert: content.slice(start, newEnd) },
+        userEvent: 'oc.refresh'
+    });
+    return true;
+}
+
+function ocFetchConfigFileList() {
+    return ApiCredentialManager.fetch('<%=luci.dispatcher.build_url("admin", "services", "openclash", "config_file_list")%>', {
+        ocAllowInvalid: true,
+        ocPriority: 1
+    }).then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+    }).then(function(data) {
+        return {
+            files: (data && Array.isArray(data.config_files)) ? data.config_files : [],
+            current: (data && data.current_config) ? data.current_config : ''
+        };
+    });
+}
+
+function ocReadConfigFile(path) {
+    var url = '<%=luci.dispatcher.build_url("admin", "services", "openclash", "config_file_read")%>?config_file=' + encodeURIComponent(path);
+    return ApiCredentialManager.fetch(url, { ocAllowInvalid: true, ocPriority: 1 }).then(function(r) {
+        if (r.ok) return r.text();
+        var err = new Error('HTTP ' + r.status);
+        err.status = r.status;
+        throw err;
+    });
+}
+
+// Only an applied config has a generated runtime file; the config page falls back to the
+// bundled template in that case and both editors keep the same content for every file.
+var ocDefaultRuntimeContent = null;
+
+function ocReadRuntimeConfig(name) {
+    if (!/\.ya?ml$/i.test(name)) return Promise.resolve('');
+    return ocReadConfigFile('/etc/openclash/' + name).catch(function(err) {
+        if (!err || err.status !== 404) throw err;
+        if (ocDefaultRuntimeContent !== null) return ocDefaultRuntimeContent;
+        return ocReadConfigFile('/usr/share/openclash/res/default.yaml').then(function(text) {
+            ocDefaultRuntimeContent = text;
+            return text;
+        }, function() { return ''; });
+    });
+}
+
+// Loads the upload dialog script on pages that do not ship it (the config page); waiters
+// run even on failure so callers can show their own load-failed message.
+function ocEnsureConfigUploader(callback) {
+    if (typeof ConfigUploader !== 'undefined') { callback(); return; }
+    if (window.ocConfigUploaderWaiters) {
+        window.ocConfigUploaderWaiters.push(callback);
+        return;
+    }
+    window.ocConfigUploaderWaiters = [callback];
+    var url = '/cgi-bin/luci/admin/services/openclash/translate_js?f=config_upload&v=' + (window.ocPluginVer || '') + '&l=' + (window.ocLang || '');
+    ocRequireScript(url, function() {
+        var waiters = window.ocConfigUploaderWaiters || [];
+        window.ocConfigUploaderWaiters = null;
+        for (var i = 0; i < waiters.length; i++) {
+            try { waiters[i](); } catch (e) {}
+        }
+    });
+}
+
+function ocOpenConfigUploadModal(onSuccess, setStatus) {
+    if (!ApiCredentialManager.isValid()) return;
+    ocEnsureConfigUploader(function() {
+        if (typeof ConfigUploader !== 'undefined' && ConfigUploader.show) {
+            ConfigUploader.show(onSuccess || 'ocRefreshConfigSideAfterChange()');
+        } else if (typeof setStatus === 'function') {
+            setStatus('<%:Failed to load the interface, please refresh the page and try again%>', false);
+        }
+    });
+}
+
+function ocOpenConfigFileInfo(path, opts) {
+    opts = opts || {};
+    var setStatus = typeof opts.setStatus === 'function' ? opts.setStatus : function() {};
+    var done = typeof opts.done === 'function' ? opts.done : function() {};
+    var file = String(path || '').split('/').pop();
+    var name = file.replace(/\.ya?ml$/i, '');
+    if (!name || !ApiCredentialManager.isValid()) { done(); return; }
+    ApiCredentialManager.fetch('/cgi-bin/luci/admin/services/openclash/get_subscribe_data', {
+        method: 'POST',
+        body: new URLSearchParams({ filename: name, config_file: path }),
+        ocAllowInvalid: true,
+        ocPriority: 1
+    }).then(function(r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+    }).then(function(data) {
+        done();
+        ocEnsureConfigUploader(function() {
+            if (typeof ConfigUploader !== 'undefined' && ConfigUploader.showEditSubscribe) {
+                ConfigUploader.showEditSubscribe(data, name, 'ocRefreshConfigSideAfterChange()');
+            } else {
+                setStatus('<%:Failed to load the interface, please refresh the page and try again%>', false);
+            }
+        });
+    }).catch(function() {
+        done();
+        if (!ApiCredentialManager.isValid()) return;
+        setStatus('<%:Failed to get subscribe data%>', false);
+    });
+}
+
+function ocRefreshConfigSideAfterChange() {
+    if (typeof window.ocRefreshConfigList === 'function') window.ocRefreshConfigList();
+    if (window.ConfigEditor && !ConfigEditor.isOverwrite && ConfigEditor.sidePanel && typeof ConfigEditor.loadConfigSideFiles === 'function') {
+        ConfigEditor.loadConfigSideFiles();
+    }
+    if (window.mergeEditorState && typeof loadMergeSideFiles === 'function') loadMergeSideFiles();
+}
+
+// Config file rows for the side panel: one click switches the file being edited, and the row
+// buttons reuse the status page endpoints for update, edit info, copy and delete.
+function ocRenderConfigSideItems(list, data, activePath, onSelect, opts) {
+    if (!list) return 0;
+    opts = opts || {};
+    var setStatus = typeof opts.setStatus === 'function' ? opts.setStatus : function() {};
+    var reloadList = typeof opts.reloadList === 'function' ? opts.reloadList : function() {};
+    var previousScrollTop = list.scrollTop;
+    list.innerHTML = '';
+    var files = (data && data.files) || [];
+    var currentPath = (data && data.current) || '';
+    files.forEach(function(file) {
+        var name = file.name || '';
+        if (!name) return;
+        var path = file.path || ('/etc/openclash/config/' + name);
+        var item = document.createElement('div');
+        item.className = 'editor-item config-file';
+        item.dataset.file = path;
+        item.title = name;
+        if (path === activePath) item.classList.add('active');
+        var avatar = document.createElement('div');
+        avatar.className = 'editor-item-avatar';
+        var letter = (name.charAt(0) || '?').toUpperCase();
+        avatar.textContent = letter;
+        if (letter.charCodeAt(0) > 0x2e80) avatar.classList.add('cjk');
+        item.appendChild(avatar);
+
+        var main = document.createElement('div');
+        main.className = 'editor-item-main';
+        var line = document.createElement('div');
+        line.className = 'editor-item-line';
+        var title = document.createElement('div');
+        title.className = 'editor-item-title';
+        title.textContent = name;
+        line.appendChild(title);
+        var extra = document.createElement('div');
+        extra.className = 'editor-item-extra';
+        var size = document.createElement('span');
+        size.className = 'editor-item-size';
+        size.textContent = ocFormatSize(file.size);
+        extra.appendChild(size);
+        line.appendChild(extra);
+        main.appendChild(line);
+
+        var meta = document.createElement('div');
+        meta.className = 'editor-item-meta';
+        if (path === currentPath) {
+            var tag = document.createElement('span');
+            tag.className = 'editor-item-tag current';
+            tag.textContent = '<%:Current%>';
+            meta.appendChild(tag);
+        }
+        var source = document.createElement('span');
+        source.className = 'editor-item-sub';
+        source.textContent = file.subscription ? '<%:Sub File%>' : '<%:Local File%>';
+        meta.appendChild(source);
+
+        var actions = document.createElement('div');
+        actions.className = 'editor-item-actions';
+
+        if (file.subscription) {
+            var updateBtn = ocIconButton('update', '<%:Update%>', function(e) {
+                e.stopPropagation();
+                if (updateBtn.disabled) return;
+                ocSetBtnLoading(updateBtn, true);
+                setStatus('<%:Refreshing subscription...%>', true);
+                ApiCredentialManager.fetch('/cgi-bin/luci/admin/services/openclash/update_config', {
+                    method: 'POST',
+                    body: new URLSearchParams({ filename: name.replace(/\.ya?ml$/i, ''), config_file: path }),
+                    ocAllowInvalid: true,
+                    ocPriority: 1
+                }).then(function(r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.json();
+                }).then(function(result) {
+                    ocSetBtnLoading(updateBtn, false);
+                    if (result && result.status === 'success') {
+                        setStatus('<%:Subscription updated successfully%>', false);
+                        reloadList();
+                        if (window.ConfigEditor && typeof ConfigEditor.refreshIfOpen === 'function') {
+                            ConfigEditor.refreshIfOpen(path, { quiet: true, keepDraft: true });
+                        }
+                        var mergeState = window.mergeEditorState;
+                        if (mergeState && mergeState.currentFile === path && typeof switchConfigFile === 'function' &&
+                            mergeState.useContent === mergeState.loadedUse) {
+                            switchConfigFile(path);
+                        }
+                    } else {
+                        setStatus('<%:Failed to update subscription%>' + (result && result.message ? ': ' + result.message : ''), false);
+                    }
+                }).catch(function() {
+                    ocSetBtnLoading(updateBtn, false);
+                    if (!ApiCredentialManager.isValid()) return;
+                    setStatus('<%:Failed to update subscription%>', false);
+                });
+            });
+            actions.appendChild(updateBtn);
+        }
+
+        var copyBtn = ocIconButton('copy', '<%:Copy Config%>', function(e) {
+            e.stopPropagation();
+            if (copyBtn.disabled) return;
+            ocSetBtnLoading(copyBtn, true);
+            ApiCredentialManager.fetch('/cgi-bin/luci/admin/services/openclash/duplicate_config_file', {
+                method: 'POST',
+                body: new URLSearchParams({ filename: name }),
+                ocAllowInvalid: true,
+                ocPriority: 1
+            }).then(function(r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            }).then(function(result) {
+                ocSetBtnLoading(copyBtn, false);
+                if (result && result.status === 'success' && result.filename) {
+                    reloadList('/etc/openclash/config/' + result.filename);
+                } else {
+                    setStatus('<%:Copy failed%>' + (result && result.message ? ': ' + result.message : ''), false);
+                }
+            }).catch(function() {
+                ocSetBtnLoading(copyBtn, false);
+                if (!ApiCredentialManager.isValid()) return;
+                setStatus('<%:Copy failed%>', false);
+            });
+        });
+        actions.appendChild(copyBtn);
+
+        var infoBtn = ocIconButton('gear', file.subscription ? '<%:Edit Subscription%>' : '<%:Edit Config%>', function(e) {
+            e.stopPropagation();
+            if (infoBtn.disabled) return;
+            ocSetBtnLoading(infoBtn, true);
+            ocOpenConfigFileInfo(path, {
+                setStatus: setStatus,
+                done: function() { ocSetBtnLoading(infoBtn, false); }
+            });
+        });
+        actions.appendChild(infoBtn);
+
+        var delBtn = ocIconButton('trash', '<%:Delete%>', function(e) {
+            e.stopPropagation();
+            if (delBtn.disabled) return;
+            ocConfirm({
+                title: '<%:Delete Config%>',
+                body: '<%:Are you sure you want to delete this config file and its subscription info?%> <%:This cannot be undone%>',
+                buttons: [
+                    { label: '<%:Cancel%>', value: null },
+                    { label: '<%:OK%>', value: 'delete', kind: 'danger' }
+                ]
+            }).then(function(choice) {
+                if (choice !== 'delete') return;
+                ocSetBtnLoading(delBtn, true);
+                ApiCredentialManager.fetch('/cgi-bin/luci/admin/services/openclash/delete_config_file', {
+                    method: 'POST',
+                    body: new URLSearchParams({ filename: name }),
+                    ocAllowInvalid: true,
+                    ocPriority: 1
+                }).then(function(r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.json();
+                }).then(function(result) {
+                    if (result && result.status === 'success') {
+                        reloadList();
+                    } else {
+                        ocSetBtnLoading(delBtn, false);
+                        setStatus('<%:Delete failed%>' + (result && result.message ? ': ' + result.message : ''), false);
+                    }
+                }).catch(function() {
+                    ocSetBtnLoading(delBtn, false);
+                    if (!ApiCredentialManager.isValid()) return;
+                    setStatus('<%:Delete failed%>', false);
+                });
+            });
+        });
+        actions.appendChild(delBtn);
+
+        meta.appendChild(actions);
+        main.appendChild(meta);
+        item.appendChild(main);
+        item.addEventListener('click', function() {
+            if (typeof onSelect === 'function') onSelect(path, file);
+        });
+        list.appendChild(item);
+    });
+    if (list.scrollTop !== previousScrollTop) list.scrollTop = previousScrollTop;
+    return list.querySelectorAll('.editor-item').length;
+}
+
 // Load an external script (and its optional companion stylesheet) once the anchor
 // element approaches the viewport (320px margin). Used for below-the-fold bundles
 // whose UI lives further down the page.
@@ -2074,10 +2452,12 @@ function ocDownloadBlob(blob, filename, revokeDelayMs) {
     URL.revokeObjectURL(url);
 }
 
+// ocSetBtnLoading disables the button while an action runs; sidebar action buttons keep their icon instead of swapping to a spinner.
 function ocSetBtnLoading(btn, loading) {
     var svg = btn.querySelector('svg');
+    var keepIcon = !!(btn.closest && btn.closest('.editor-item-actions'));
     if (loading) {
-        if (svg && !btn.dataset.ocSvgHtml) {
+        if (!keepIcon && svg && !btn.dataset.ocSvgHtml) {
             btn.dataset.ocSvgHtml = svg.outerHTML;
             btn.replaceChild(ocSpinner('oc-btn-spinner'), svg);
         }

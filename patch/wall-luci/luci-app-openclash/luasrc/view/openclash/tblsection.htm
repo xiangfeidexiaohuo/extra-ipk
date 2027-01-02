@@ -3,6 +3,7 @@ local rowcnt = 1
 -- Follow the parent Map cursor so every caller keeps its own config dir
 local uci = self.map.uci or require("luci.model.uci").cursor()
 local fs = require "luci.openclash"
+local HTTP = require "luci.http"
 
 local function rowstyle()
     rowcnt = rowcnt + 1
@@ -35,6 +36,7 @@ else
 end
 
 local file_path = fs.get_file_path_from_request()
+local file_query = file_path and HTTP.urlencode(file_path) or ""
 local cfg_name = (file_path and fs.basename(file_path)) or nil
 
 local function tab_exists(name)
@@ -454,7 +456,7 @@ end
                                     <%- end; if self.addremove then -%>
                                         <%- if file_path then -%>
                                             <input class="btn cbi-button cbi-button-remove" type="submit" value="<%:Delete%>"
-                                            onclick="this.form.cbi_state='del-section'; var redirectUrl = 'servers?file=<%=file_path%>'; var originalSubmit = this.form.onsubmit; this.form.onsubmit = function(e) { var result = true; if (originalSubmit) { result = originalSubmit.call(this, e); } if (result !== false) { setTimeout(function() { window.location.href = redirectUrl; }, 200); } return result; }; return switch_to_tab<%=sectiontype%>()"
+                                            onclick="this.form.cbi_state='del-section'; var redirectUrl = 'servers?file=<%=file_query%>'; var originalSubmit = this.form.onsubmit; this.form.onsubmit = function(e) { var result = true; if (originalSubmit) { result = originalSubmit.call(this, e); } if (result !== false) { setTimeout(function() { window.location.href = redirectUrl; }, 200); } return result; }; return switch_to_tab<%=sectiontype%>()"
                                             name="cbi.rts.<%=self.config%>.<%=k%>" alt="<%:Delete%>" title="<%:Delete%>" />
                                         <%- else -%>
                                             <input class="btn cbi-button cbi-button-remove" type="submit" value="<%:Delete%>" onclick="this.form.cbi_state='del-section'; return switch_to_tab<%=sectiontype%>()" name="cbi.rts.<%=self.config%>.<%=k%>" alt="<%:Delete%>" title="<%:Delete%>" />

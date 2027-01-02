@@ -79,7 +79,7 @@ end
 o = s:option(Value, "sub_ua", "User-Agent")
 local sub_ua_preset_list = fs.sub_ua_presets()
 o.default = sub_ua_preset_list[1] or "auto"
-o.description = font_red..bold_on..translate("Subscription download User-Agent. Default:").." "..o.default..". "..translate("Auto combines all preset UAs first, then tries each in order. Presets and Custom use a fixed UA.")..bold_off..font_off
+o.description = font_red..bold_on..translate("Subscription download User-Agent. Default:").." "..o.default..". "..translate("Auto mode is recommended; other presets or Custom now use a fixed UA request")..bold_off..font_off
 for _, value in ipairs(sub_ua_preset_list) do
         if value == "auto" then
                 o:value(value, translate("Auto"))

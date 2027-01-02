@@ -67,6 +67,8 @@ function index()
 	entry({"admin", "services", "openclash", "get_run_mode"}, call("action_get_run_mode"))
 	entry({"admin", "services", "openclash", "create_file"}, call("create_file"))
 	entry({"admin", "services", "openclash", "rename_file"}, call("rename_file"))
+	entry({"admin", "services", "openclash", "duplicate_config_file"}, call("duplicate_config_file"))
+	entry({"admin", "services", "openclash", "delete_config_file"}, call("delete_config_file"))
 	entry({"admin", "services", "openclash", "manual_stream_unlock_test"}, call("manual_stream_unlock_test"))
 	entry({"admin", "services", "openclash", "all_proxies_stream_test"}, call("all_proxies_stream_test"))
 	entry({"admin", "services", "openclash", "set_subinfo_url"}, call("set_subinfo_url"))
@@ -140,6 +142,15 @@ local UTIL = require "luci.util"
 local fs = require "luci.openclash"
 local is_safe_filename = fs.is_safe_filename
 local json = require "luci.jsonc"
+local START_LOG_FILE = "/tmp/openclash_start.log"
+local START_LOG_SOURCE = "/tmp/openclash_start.log.source"
+
+-- reset_start_log drops the previous session before an operation can write its first line,
+-- so a viewer that connects after the request started cannot replay the previous run.
+local function reset_start_log()
+	fs.writefile(START_LOG_FILE, "")
+	fs.unlink(START_LOG_SOURCE)
+end
 local uci = require("luci.model.uci").cursor()
 local datatype = require "luci.cbi.datatypes"
 local opkg
@@ -466,6 +477,7 @@ local function oplv()
 end
 
 local function opup()
+	reset_start_log()
 	return SYS.call("/usr/share/openclash/openclash_update.sh >/dev/null 2>&1 &")
 end
 
@@ -473,6 +485,7 @@ local function coreup()
 	uci:set("openclash", "config", "enable", "1")
 	uci:commit("openclash")
 	local type = HTTP.formvalue("core_type")
+	reset_start_log()
 	return SYS.call(string.format("/usr/share/openclash/openclash_core.sh %s >/dev/null 2>&1 &", UTIL.shellquote(type)))
 end
 
@@ -495,6 +508,7 @@ function core_download()
 	local target_version = HTTP.formvalue("version")
 	local core_type = is_oix() and "Oix" or "Meta"
 
+	reset_start_log()
 	if download_url and download_url ~= "" then
 		SYS.call(string.format("/usr/share/openclash/openclash_core.sh %s %s %s %s >/dev/null 2>&1 &", UTIL.shellquote(core_type), UTIL.shellquote(download_url), UTIL.shellquote(""), UTIL.shellquote(target_version or "")))
 	else
@@ -568,6 +582,7 @@ function action_update_config()
 		target_env = "OPENCLASH_TARGET_CONFIG=" .. UTIL.shellquote(config_file) .. " "
 	end
 
+	reset_start_log()
 	local update_result = SYS.call(string.format("%s/usr/share/openclash/openclash.sh %s%s >/dev/null 2>&1", target_env, UTIL.shellquote(filename), restart_arg))
 
 	if update_result == 0 then
@@ -613,6 +628,7 @@ function action_one_key_update()
 	local sha = HTTP.formvalue("sha")
 	local update_type = HTTP.formvalue("update_type")
 
+	reset_start_log()
 	if update_type == "plugin" then
 		if download_url and download_url ~= "" then
 			return SYS.call(string.format("/usr/share/openclash/openclash_update.sh 'plugin_update' %s %s >/dev/null 2>&1 &",
@@ -674,6 +690,7 @@ function action_switch_config()
 		return
 	end
 
+	reset_start_log()
 	SYS.call("/etc/init.d/openclash restart >/dev/null 2>&1 &")
 
 	HTTP.prepare_content("application/json")
@@ -1529,6 +1546,7 @@ function action_switch_run_mode()
 		return
 	end
 	if is_running() then
+		reset_start_log()
 		SYS.exec("/etc/init.d/openclash restart >/dev/null 2>&1")
 	end
 end
@@ -2099,7 +2117,6 @@ end
 -- The start-log session records its owning job in a sidecar written by log.sh, while the
 -- job registry keeps active entries and .last for the job that most recently owned the log.
 -- A replay window covers the redirect page load after a fast job has already finished.
-local START_LOG_SOURCE = "/tmp/openclash_start.log.source"
 local JOB_REGISTRY_DIR = "/tmp/openclash_jobs.d"
 local START_LOG_REPLAY_WINDOW = 10
 
@@ -2246,7 +2263,7 @@ end
 -- (e.g. a geo database that reports No Change in about a second).
 function action_start()
 	-- script names reach a grep pattern and a string.format template, so only file-name characters pass
-	local logfile = "/tmp/openclash_start.log"
+	local logfile = START_LOG_FILE
 	local sse = HTTP.formvalue("sse") == "1"
 	if sse then
 		HTTP.prepare_content("text/event-stream; charset=utf-8")
@@ -2263,18 +2280,26 @@ function action_start()
 	-- disk; any other name is the script that caller just started to follow
 	local script = (HTTP.formvalue("script") or ""):gsub("[^%w_.%-]", "")
 	local patterns = (script ~= "" and script ~= "view") and liveness_patterns(script) or nil
-	-- a viewer that just started an operation must not replay a finished session: a run
-	-- that is not live cannot own the file, even when its last line is still inside the
-	-- settle window. EventSource repeats the whole URL on every reconnect, so a running
-	-- operation's file must not be wiped here: its replay is skipped by line id and the
-	-- tail survives
-	if fresh and not start_log_op_running() then
-		fs.writefile(logfile, "")
-		fs.unlink(START_LOG_SOURCE)
+	-- A viewer that just started an operation must not replay the previous session. Without
+	-- a running operation the file is dropped outright. While an operation runs, only tail
+	-- the file when its sidecar owner is live (or direct for an init restart); otherwise an
+	-- old session could have been left behind before the new job wrote its first line.
+	local fresh_owner_ok = false
+	if fresh then
+		if not start_log_op_running() then
+			fs.writefile(logfile, "")
+			fs.unlink(START_LOG_SOURCE)
+		else
+			local active, _, owner = read_start_log_jobs()
+			local st = nixio.fs.stat(logfile)
+			local has_log = st and (tonumber(st.size) or 0) > 0
+			fresh_owner_ok = has_log and owner ~= nil and
+				(owner.id == "direct" or active[owner.id] == true)
+		end
 	end
 
 	local cmd
-	local show_init = true
+	local show_init = not fresh or fresh_owner_ok
 	if patterns then
 		local pattern_cases = {}
 		for idx, p in ipairs(patterns) do
@@ -2292,9 +2317,10 @@ function action_start()
 			check_fn ..
 			"if [ \"$(ps --version 2>&1 | grep -c procps-ng)\" -eq 1 ]; then PS_CMD='ps -efw'; else PS_CMD='ps -w'; fi; " ..
 			"bytes=$(wc -c < \"$logfile\" 2>/dev/null); bytes=${bytes:-0}; " ..
-			"[ \"$bytes\" -gt 0 ] && tail -c +1 \"$logfile\" 2>/dev/null; " ..
+			"show_init=%d; " ..
+			"if [ \"$show_init\" -eq 1 ] && [ \"$bytes\" -gt 0 ]; then tail -c +1 \"$logfile\" 2>/dev/null; fi; " ..
 			"first_line=$(head -n1 \"$logfile\" 2>/dev/null); " ..
-			"seen=0; [ \"$bytes\" -gt 0 ] && seen=1; " ..
+			"seen=0; if [ \"$show_init\" -eq 1 ] && [ \"$bytes\" -gt 0 ]; then seen=1; fi; " ..
 			"elapsed=0; i=1; miss=0; total=%d; " ..
 			"while true; do " ..
 			"new_bytes=$(wc -c < \"$logfile\" 2>/dev/null); new_bytes=${new_bytes:-0}; " ..
@@ -2330,7 +2356,7 @@ function action_start()
 			"fi; " ..
 			"sleep 1; elapsed=$((elapsed + 1)); " ..
 			"done",
-			logfile, #patterns
+			logfile, show_init and 1 or 0, #patterns
 		)
 	else
 		if HTTP.formvalue("probe") == "1" then
@@ -2529,6 +2555,7 @@ function action_close_all_connection()
 end
 
 function action_reload_firewall()
+	reset_start_log()
 	return SYS.call("/etc/init.d/openclash reload 'manual' >/dev/null 2>&1 &")
 end
 
@@ -2667,8 +2694,7 @@ function action_del_log()
 end
 
 function action_del_start_log()
-	fs.writefile("/tmp/openclash_start.log", "")
-   fs.unlink(START_LOG_SOURCE)
+	reset_start_log()
 end
 
 function action_diag_connection()
@@ -3028,6 +3054,79 @@ function rename_file()
 	end
 end
 
+local function config_file_name(raw)
+	local name = raw and raw:match("^/etc/openclash/config/([^/]+)$") or raw
+	if not name or name == "" or not is_safe_filename(name) then return nil end
+	return name
+end
+
+function duplicate_config_file()
+	HTTP.prepare_content("application/json")
+	local name = config_file_name(HTTP.formvalue("filename"))
+	if not name then
+		HTTP.status(400, "Invalid filename")
+		HTTP.write_json({status = "error", message = "Invalid filename"})
+		return
+	end
+	local dir = "/etc/openclash/config/"
+	if not fs.isfile(dir .. name) then
+		HTTP.status(404, "File not found")
+		HTTP.write_json({status = "error", message = "File not found"})
+		return
+	end
+	local copy_name, err_code, err_message
+	local copied = fs.with_config_lock(function()
+		local stem, ext = name:match("^(.*)(%.[^./]+)$")
+		if not stem then stem, ext = name, ".yaml" end
+		local num = 1
+		while true do
+			num = num + 1
+			local candidate = stem .. "(" .. num .. ")" .. ext
+			if not is_safe_filename(candidate) then
+				err_code, err_message = 400, "Invalid filename"
+				return false
+			end
+			if not fs.isfile(dir .. candidate) then
+				if fs.copy(dir .. name, dir .. candidate) then
+					copy_name = candidate
+					return true
+				end
+				err_code, err_message = 500, "Copy failed"
+				return false
+			end
+		end
+	end)
+	if not copied or not copy_name then
+		HTTP.status(err_code or 500, err_message or "Copy failed")
+		HTTP.write_json({status = "error", message = err_message or "Copy failed"})
+		return
+	end
+	HTTP.write_json({status = "success", filename = copy_name})
+end
+
+function delete_config_file()
+	HTTP.prepare_content("application/json")
+	local name = config_file_name(HTTP.formvalue("filename"))
+	if not name then
+		HTTP.status(400, "Invalid filename")
+		HTTP.write_json({status = "error", message = "Invalid filename"})
+		return
+	end
+	local path = "/etc/openclash/config/" .. name
+	if not fs.isfile(path) then
+		HTTP.status(404, "File not found")
+		HTTP.write_json({status = "error", message = "File not found"})
+		return
+	end
+	local deleted = fs.with_config_lock(function() return fs.remove_config(uci, name) end)
+	if not deleted then
+		HTTP.status(500, "Delete failed")
+		HTTP.write_json({status = "error", message = "Delete failed"})
+		return
+	end
+	HTTP.write_json({status = "success", filename = name})
+end
+
 -- The probe prints while curl children still hold stdout, so the stream must end on the
 -- script's own exit instead of waiting for EOF: ltn12_popen reaps the direct child and
 -- closes the pipe, which io.popen could not do without a ps fork after every line.
@@ -3181,15 +3280,38 @@ function action_myip_check()
 		}
 	}
 
+	-- query subset lets the frontend retry one source or skip rate-limited sources
+	local services_filter = HTTP.formvalue("services")
+	if services_filter and services_filter ~= "" then
+		local wanted = {}
+		for name in tostring(services_filter):gmatch("[^,]+") do
+			wanted[name] = true
+		end
+		local filtered = {}
+		for _, service in ipairs(services) do
+			if wanted[service.name] then
+				filtered[#filtered + 1] = service
+			end
+		end
+		services = filtered
+	end
+	if #services == 0 then
+		stream_line(json.stringify({ complete = true }))
+		return
+	end
+
 	local function create_concurrent_query(service)
 		local fdi, fdo = safe_pipe()
 		if not fdi or not fdo then
 			return nil
 		end
 
+		-- append the HTTP status behind a marker so parser failures can be classified as rate limits
 		local cmd = string.format(
-			'exec curl -SsL --connect-timeout 2 -m 5 -A %s %s 2>/dev/null',
-			UTIL.shellquote(fs.user_agent), UTIL.shellquote(service.url)
+			'exec curl -SsL --connect-timeout 2 -m 5 -A %s -w %s %s 2>/dev/null',
+			UTIL.shellquote(fs.user_agent),
+			UTIL.shellquote('\n__OC_MYIP_HTTP__%{http_code}'),
+			UTIL.shellquote(service.url)
 		)
 
 		local pid = safe_fork()
@@ -3270,7 +3392,14 @@ function action_myip_check()
 		pcall(info.query.close)
 		pcall(nixio.waitpid, info.query.pid, "nohang")
 		completed[name] = true
-		local ok_p, parsed_result = pcall(info.parser, info.data)
+		local body = info.data or ""
+		local http_status
+		local clean_body, code = body:match("^(.*)\n__OC_MYIP_HTTP__(%d%d%d)%s*$")
+		if clean_body ~= nil then
+			body = clean_body
+			http_status = tonumber(code)
+		end
+		local ok_p, parsed_result = pcall(info.parser, body)
 		if ok_p and type(parsed_result) == "table" then
 			result[name] = parsed_result
 			local ok_j, jdata = pcall(json.stringify, {
@@ -3280,6 +3409,17 @@ function action_myip_check()
 				raw = parsed_result.raw
 			})
 			if ok_j and jdata then stream_line(jdata) end
+		else
+			-- an unparsable body (HTTP 429, HTML challenge, empty reply) must still resolve this source
+			local lower = string.lower(body)
+			local err = "query_failed"
+			if http_status == 429 or lower:find("too many requests", 1, true) or lower:find("rate limit", 1, true) or lower:find("limit exceeded", 1, true) then
+				err = "rate_limit"
+			elseif http_status == 0 or http_status == nil then
+				err = "timeout"
+			end
+			result[name] = { ip = "", geo = "", error = err }
+			stream_line(json.stringify({ service = name, error = err }))
 		end
 	end
 
@@ -4574,6 +4714,7 @@ function action_switch_oc_setting()
 			return
 		end
 		if is_running() then
+			reset_start_log()
 			SYS.exec("/etc/init.d/openclash restart >/dev/null 2>&1")
 		end
 	elseif setting == "stream_unlock" then
@@ -5017,6 +5158,7 @@ function action_oc_action()
 
 	local command = action
 	if command == "start" and is_running() then command = "restart" end
+	reset_start_log()
 	if SYS.call("/etc/init.d/openclash " .. command .. " >/dev/null 2>&1") ~= 0 then
 		HTTP.status(500, "Service action failed")
 		return
@@ -5035,7 +5177,12 @@ function action_config_file_list()
 	end
 
 	local subscribe_schedules = {}
-	uci:foreach("openclash", "config_subscribe", function(s)
+   local subscribe_names = {}
+   uci:foreach("openclash", "config_subscribe", function(s)
+           if s.name and s.name ~= "" then
+                   subscribe_names[s.name] = true
+                   subscribe_names[fs.age_config_name(s.name)] = true
+           end
 		if s.name and s.address and s.address ~= "" then
 			local schedule = fs.config_subscribe_schedule(s[".name"])
 			if schedule.auto_update == "1" then
@@ -5105,7 +5252,8 @@ function action_config_file_list()
 				size = (st and st.size) or 0,
 				mtime = (st and st.mtime) or 0,
 				age = is_age,
-				schedule = subscribe_schedules[file]
+				schedule = subscribe_schedules[file],
+				subscription = subscribe_names[file] or subscribe_names[fs.age_config_name(file)] or false
 			}
 		end
 	end
@@ -5307,6 +5455,11 @@ local function is_editable_config_path(path, allow_yaml)
 		return is_safe_filename(name)
 	end
 	if allow_yaml then
+		-- the editor side panel falls back to the bundled template when a config has no
+		-- generated runtime file yet; save passes allow_yaml = false so it stays read only
+		if path == "/usr/share/openclash/res/default.yaml" then
+			return true
+		end
 		name = path:match("^/etc/openclash/([^/]+)$")
 		if name and fs.IsYamlExt(name) then
 			return is_safe_filename(name)

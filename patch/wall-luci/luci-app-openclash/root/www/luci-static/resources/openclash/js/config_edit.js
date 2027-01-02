@@ -34,9 +34,9 @@ var ConfigEditor = {
 
     overwriteFiles: [],
     overwriteSubInfo: {},
-    overwriteSidePanel: null,
-    overwriteSideCollapsed: false,
-    overwriteSideKey: 'oc_overwrite_side_collapsed',
+    sidePanel: null,
+    sideCollapsed: false,
+    sideLoadId: 0,
     overwriteDrag: {
         dragging: null,
         startIndex: null,
@@ -57,7 +57,7 @@ var ConfigEditor = {
     init: function() {
         this.overlay = document.getElementById('config-editor-overlay');
         this.model = document.getElementById('config-editor-model');
-        this.overwriteSidePanel = document.getElementById('overwrite-side-panel');
+        this.sidePanel = document.getElementById('editor-side-panel');
         this.mergeViewActive = false;
         this.lastFocus = null;
 
@@ -74,26 +74,8 @@ var ConfigEditor = {
         if (this.model) this.model.setAttribute('tabindex', '-1');
 
         this.bindEvents();
-        this.restoreOverwriteSide();
-        this.watchEditorWidth();
-    },
-
-    watchEditorWidth: function() {
-        var body = document.querySelector('.config-editor-body');
-        if (!body) return;
-        var apply = function() {
-            var w = body.getBoundingClientRect().width;
-            body.classList.toggle('oc-ce-w1', w > 0 && w <= 1040);
-            body.classList.toggle('oc-ce-w2', w > 0 && w <= 860);
-            body.classList.toggle('oc-ce-w3', w > 0 && w <= 700);
-        };
-        apply();
-        if (typeof ResizeObserver === 'function') {
-            this.bodyObserver = new ResizeObserver(apply);
-            this.bodyObserver.observe(body);
-        } else {
-            window.addEventListener('resize', apply);
-        }
+        this.restoreSideState();
+        ocWatchEditorSideWidth(document.querySelector('.config-editor-body'));
     },
 
     bindEvents: function() {
@@ -113,6 +95,8 @@ var ConfigEditor = {
 
         document.addEventListener('keydown', function(e) {
             if (!self.overlay.classList.contains('show')) return;
+            if (e.target && e.target.closest && e.target.closest('.config-upload-model-overlay, .oc-confirm-overlay, .oc-prompt-overlay')) return;
+            if (document.querySelector('.config-upload-model-overlay.show, .oc-confirm-overlay, .oc-prompt-overlay')) return;
 
             if (e.key === 'Escape' && self.isFullscreen) {
                 e.preventDefault();
@@ -186,17 +170,18 @@ var ConfigEditor = {
             });
         };
 
-        var sideToggle = document.getElementById('overwrite-side-toggle');
+        var sideToggle = document.getElementById('editor-side-toggle');
         if (sideToggle) {
             sideToggle.addEventListener('click', function() {
-                self.toggleOverwriteSide();
+                self.toggleSide();
             });
         }
 
-        var newFileBtn = document.getElementById('overwrite-new-file');
+        var newFileBtn = document.getElementById('editor-new-file');
         if (newFileBtn) {
             newFileBtn.addEventListener('click', function() {
-                self.showAddOverwritemodel();
+                if (self.isOverwrite) self.showAddOverwritemodel();
+                else self.openConfigUpload();
             });
         }
 
@@ -215,6 +200,7 @@ var ConfigEditor = {
         this.saving = false;
         this.loadingContent = false;
         this.loadId++;
+        this.sideLoadId++;
         this.runtimeContent = '';
         this.isModified = false;
         this.mergeViewActive = false;
@@ -268,8 +254,10 @@ var ConfigEditor = {
             configNameElement.textContent = this.formatDisplayName(configFile);
         }
 
+        this.prepareSidePanel('config');
         this.hideMergeView(true);
         this.updateModeTabs();
+        this.loadConfigSideFiles();
         self.loadConfigContent();
     },
 
@@ -282,6 +270,7 @@ var ConfigEditor = {
         this.saving = false;
         this.loadingContent = false;
         this.loadId++;
+        this.sideLoadId++;
         this.runtimeContent = '';
         this.isModified = false;
         this.mergeViewActive = false;
@@ -327,8 +316,7 @@ var ConfigEditor = {
             editTitle.textContent = '<%:Overwrite Edit%>: ';
         }
 
-        if (this.overwriteSidePanel) this.overwriteSidePanel.classList.remove('oc-hidden');
-        this.restoreOverwriteSide();
+        this.prepareSidePanel('overwrite');
         this.loadOverwriteFiles();
 
         var configNameElement = document.getElementById('config-file-name');
@@ -396,7 +384,8 @@ var ConfigEditor = {
         this.saving = false;
         this.loadingContent = false;
         this.loadId++;
-        if (this.overwriteSidePanel) this.overwriteSidePanel.classList.add('oc-hidden');
+        this.sideLoadId++;
+        if (this.sidePanel) this.sidePanel.classList.add('oc-hidden');
         if (!this.isOverwrite) {
             this.currentConfigFile = '';
         }
@@ -501,28 +490,12 @@ var ConfigEditor = {
 
     // Replace only the changed span so refreshes keep the cursor, selection and scroll position.
     applyEditorContent: function(view, content) {
-        if (!view || !view.state || !view.state.doc) return false;
-        var oldText = view.state.doc.toString();
-        if (oldText === content) return false;
-        var start = 0;
-        var oldEnd = oldText.length;
-        var newEnd = content.length;
-        var maxPrefix = Math.min(oldEnd, newEnd);
-        while (start < maxPrefix && oldText.charCodeAt(start) === content.charCodeAt(start)) start++;
-        while (oldEnd > start && newEnd > start && oldText.charCodeAt(oldEnd - 1) === content.charCodeAt(newEnd - 1)) {
-            oldEnd--;
-            newEnd--;
-        }
         this.syncingEditor = true;
         try {
-            view.dispatch({
-                changes: { from: start, to: oldEnd, insert: content.slice(start, newEnd) },
-                userEvent: 'oc.refresh'
-            });
+            return ocApplyEditorContent(view, content);
         } finally {
             this.syncingEditor = false;
         }
-        return true;
     },
 
     exitMergeViewState: function(keepTextareaHidden) {
@@ -573,10 +546,16 @@ var ConfigEditor = {
 
         if (!quiet && statusText) statusText.textContent = '<%:Loading...%>';
 
-        var url, mode;
+        var mode, readContent;
         if (this.isOverwrite) {
             var file = this.currentConfigFile || '/etc/openclash/custom/openclash_custom_overwrite.sh';
-            url = '/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + encodeURIComponent(file);
+            readContent = function() {
+                return ApiCredentialManager.fetch('/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + encodeURIComponent(file), { ocAllowInvalid: true, ocPriority: 1 })
+                    .then(function(r) {
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        return r.text();
+                    });
+            };
             if (file.endsWith('.yaml') || file.endsWith('.yml')) {
                 mode = "text/yaml";
             } else if (file.endsWith('.sh')) {
@@ -585,12 +564,11 @@ var ConfigEditor = {
                 mode = "text/x-properties";
             }
         } else if (this.currentViewMode === 'runtime') {
-            var runtimePath = '/etc/openclash/' + encodeURIComponent(this.formatDisplayName(this.currentConfigFile));
-            url = '/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + runtimePath;
             mode = "text/yaml";
+            readContent = function() { return ocReadRuntimeConfig(self.formatDisplayName(self.currentConfigFile)); };
         } else {
-            url = '/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + encodeURIComponent(this.currentConfigFile);
             mode = "text/yaml";
+            readContent = function() { return ocReadConfigFile(self.currentConfigFile); };
         }
 
         function renderEditor(content, mode, readOnly, lint) {
@@ -692,11 +670,8 @@ var ConfigEditor = {
             }
         }
 
-        return ApiCredentialManager.fetch(url, { ocAllowInvalid: true, ocPriority: 1 })
-            .then(function(r) {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                return r.text();
-            })
+        ocShowLoading(textarea ? textarea.parentNode : null, '<%:Loading config file...%>');
+        return readContent()
             .then(function(content) {
                 if (loadId !== self.loadId) return;
                 if (switchingOverwrite) {
@@ -738,7 +713,7 @@ var ConfigEditor = {
                         self.currentConfigFile = self.overwriteTarget;
                         var nameEl = document.getElementById('config-file-name');
                         if (nameEl) nameEl.textContent = self.formatDisplayName(self.currentConfigFile);
-                        self.updateOverwriteActiveState();
+                        self.updateSideActiveState();
                     }
                     self.updateSaveButtonState();
                 }
@@ -765,19 +740,14 @@ var ConfigEditor = {
             return this.showMergeView({ force: true, quiet: quiet, keepDraft: keepDraft });
         }
         var statusText = document.getElementById('config-editor-status-text');
+        var textarea = document.getElementById('config-editor-textarea');
+        var loadingHost = textarea ? textarea.parentNode : null;
         var loadId = ++this.loadId;
         var target = this.currentConfigFile;
-        var runtimePath = '/etc/openclash/' + this.formatDisplayName(target);
-        var readConfig = function(path) {
-            var url = '/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + encodeURIComponent(path);
-            return ApiCredentialManager.fetch(url, { ocAllowInvalid: true, ocPriority: 1 }).then(function(r) {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                return r.text();
-            });
-        };
+        ocShowLoading(loadingHost, '<%:Loading config file...%>');
         return Promise.all([
-            readConfig(target),
-            readConfig(runtimePath)
+            ocReadConfigFile(target),
+            ocReadRuntimeConfig(this.formatDisplayName(target))
         ]).then(function(contents) {
             if (loadId !== self.loadId) return;
             self.originalContent = contents[0];
@@ -788,9 +758,11 @@ var ConfigEditor = {
             self.applyEditorContent(self.editorInstance.a, original);
             self.applyEditorContent(self.editorInstance.b, self.runtimeContent);
             self.updateSaveButtonState();
+            ocHideLoading(loadingHost);
             if (!quiet && statusText) statusText.textContent = '<%:Compare mode: left(Original Config), right(Runtime Config)%>';
         }).catch(function() {
             if (loadId !== self.loadId) return;
+            ocHideLoading(loadingHost);
             if (!quiet && statusText) statusText.textContent = ApiCredentialManager.isValid() ? '<%:Load failed%>' : (ApiCredentialManager.message || '<%:Load failed%>');
         });
     },
@@ -833,22 +805,15 @@ var ConfigEditor = {
         if (editor_help) editor_help.innerHTML = ocEditorHelpHtml(true);
 
         var loadId = ++this.loadId;
-        var readConfig = function(path, cached) {
-            if (!force && cached !== null && cached !== '') return Promise.resolve(cached);
-            var url = '/cgi-bin/luci/admin/services/openclash/config_file_read?config_file=' + encodeURIComponent(path);
-            return ApiCredentialManager.fetch(url, { ocAllowInvalid: true, ocPriority: 1 }).then(function(r) {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
-                return r.text();
-            });
-        };
         var target = self.currentConfigFile;
-        var runtimePath = '/etc/openclash/' + self.formatDisplayName(target);
+        var loadingHost = textarea ? textarea.parentNode : null;
+        ocShowLoading(loadingHost, '<%:Loading config file...%>');
 
         this.mergeShowDifferences = true;
 
         Promise.all([
-            readConfig(self.currentConfigFile, self.originalContent),
-            readConfig(runtimePath, self.runtimeContent)
+            (!force && self.originalContent !== null && self.originalContent !== '') ? Promise.resolve(self.originalContent) : ocReadConfigFile(target),
+            (!force && self.runtimeContent) ? Promise.resolve(self.runtimeContent) : ocReadRuntimeConfig(self.formatDisplayName(target))
         ]).then(function(contents){
             if (loadId !== self.loadId) return;
             self.originalContent = contents[0];
@@ -893,12 +858,14 @@ var ConfigEditor = {
             if (CM6.primeMergeLayout) CM6.primeMergeLayout(self.editorInstance);
             if (CM6.mergeScrollSync) CM6.mergeScrollSync(self.editorInstance);
             if (CM6.mirrorThemeScrollbar) CM6.mirrorThemeScrollbar();
+            ocHideLoading(loadingHost);
 
             if (!quiet && statusText) statusText.textContent = '<%:Compare mode: left(Original Config), right(Runtime Config)%>';
             var layoutBtn = document.getElementById('config-editor-layout');
             if (layoutBtn) layoutBtn.classList.add('active');
         }, function() {
             if (loadId !== self.loadId) return;
+            ocHideLoading(loadingHost);
             self.hideMergeView(true);
             if (!quiet && statusText) statusText.textContent = ApiCredentialManager.isValid() ? '<%:Load failed%>' : (ApiCredentialManager.message || '<%:Load failed%>');
         });
@@ -1045,48 +1012,115 @@ var ConfigEditor = {
         this.updateModeTabs();
     },
 
-    restoreOverwriteSide: function() {
-        var stored = null;
-        try {
-            stored = window.localStorage.getItem(this.overwriteSideKey);
-        } catch (e) {
-            stored = null;
-        }
-        if (stored === '1' || stored === '0') {
-            this.overwriteSideCollapsed = stored === '1';
-        } else {
-            this.overwriteSideCollapsed = window.innerWidth < 768;
-        }
-        this.applyOverwriteSideState();
+    prepareSidePanel: function(mode) {
+        if (!this.sidePanel) return;
+        this.sidePanel.classList.remove('oc-hidden');
+        var title = document.getElementById('editor-side-title');
+        if (title) title.textContent = mode === 'overwrite' ? '<%:Modules%>' : '<%:Config Files%>';
+        var label = document.getElementById('editor-new-file-label');
+        if (label) label.textContent = mode === 'overwrite' ? '<%:New Module%>' : '<%:New Config%>';
+        var list = document.getElementById('editor-side-list');
+        if (list) list.innerHTML = '';
+        var count = document.getElementById('editor-side-count');
+        if (count) count.textContent = '';
+        this.restoreSideState();
     },
 
-    toggleOverwriteSide: function() {
-        this.overwriteSideCollapsed = !this.overwriteSideCollapsed;
-        this.applyOverwriteSideState(true);
+    restoreSideState: function() {
+        this.sideCollapsed = ocEditorSideStoredState();
+        ocSetEditorSideCollapsed(this.sidePanel, document.getElementById('editor-side-toggle'), this.sideCollapsed, false);
     },
 
-    applyOverwriteSideState: function(persist) {
-        var panel = this.overwriteSidePanel;
-        if (!panel) return;
+    toggleSide: function() {
+        this.sideCollapsed = !this.sideCollapsed;
+        ocSetEditorSideCollapsed(this.sidePanel, document.getElementById('editor-side-toggle'), this.sideCollapsed, true);
+    },
 
-        if (this.overwriteSideCollapsed) {
-            panel.classList.add('rail');
-        } else {
-            panel.classList.remove('rail');
+    setSideStatus: function(text, sticky) {
+        var statusText = document.getElementById('config-editor-status-text');
+        if (!statusText) return;
+        statusText.textContent = text;
+        clearTimeout(this.sideStatusTimer);
+        if (!sticky) {
+            this.sideStatusTimer = setTimeout(function() {
+                if (statusText.textContent === text) statusText.textContent = '<%:Ready%>';
+            }, 3000);
         }
+    },
 
-        var toggle = document.getElementById('overwrite-side-toggle');
-        if (toggle) {
-            toggle.title = this.overwriteSideCollapsed ? '<%:Expand%>' : '<%:Collapse%>';
-        }
-
-        if (persist) {
-            try {
-                window.localStorage.setItem(this.overwriteSideKey, this.overwriteSideCollapsed ? '1' : '0');
-            } catch (e) {
-                return;
+    loadConfigSideFiles: function() {
+        var self = this;
+        var seq = ++this.sideLoadId;
+        return ocFetchConfigFileList().then(function(data) {
+            if (seq !== self.sideLoadId || self.isOverwrite) return;
+            var list = document.getElementById('editor-side-list');
+            var count = ocRenderConfigSideItems(list, data, self.currentConfigFile, function(path) {
+                self.selectConfigFile(path);
+            }, {
+                setStatus: function(text, sticky) { self.setSideStatus(text, sticky); },
+                reloadList: function(selectPath) {
+                    if (typeof window.ocRefreshConfigList === 'function') window.ocRefreshConfigList();
+                    self.loadConfigSideFiles().then(function() {
+                        if (selectPath) self.selectConfigFile(selectPath);
+                    });
+                }
+            });
+            var countEl = document.getElementById('editor-side-count');
+            if (countEl) countEl.textContent = count;
+            var files = (data && data.files) || [];
+            var exists = files.some(function(f) {
+                return (f.path || ('/etc/openclash/config/' + f.name)) === self.currentConfigFile;
+            });
+            if (!exists && self.overlay && self.overlay.classList.contains('show') && !self.isOverwrite) {
+                var fallback = (data && data.current) || (files.length ? (files[0].path || ('/etc/openclash/config/' + files[0].name)) : '');
+                if (fallback) self.switchConfigFile(fallback);
+                else self.closeEditor();
             }
+        }).catch(function() {});
+    },
+
+    selectConfigFile: function(path) {
+        if (!path || this.isOverwrite || this.currentConfigFile === path) return;
+        var self = this;
+        if (this.isModified) {
+            ocConfirm({
+                title: '<%:Discard unsaved changes?%>',
+                body: '<%:The edits in this form will be lost.%>',
+                buttons: [
+                    { label: '<%:Keep editing%>', value: null },
+                    { label: '<%:Discard%>', value: 'discard', kind: 'danger' }
+                ]
+            }).then(function(choice) {
+                if (choice === 'discard') self.switchConfigFile(path);
+            });
+            return;
         }
+        this.switchConfigFile(path);
+    },
+
+    switchConfigFile: function(path) {
+        if (!path || this.isOverwrite || this.currentConfigFile === path) return;
+        this.currentConfigFile = path;
+        this.originalContent = null;
+        this.sourceDraft = null;
+        this.runtimeContent = '';
+        this.isModified = false;
+        var nameEl = document.getElementById('config-file-name');
+        if (nameEl) nameEl.textContent = this.formatDisplayName(path);
+        this.updateSideActiveState();
+        this.updateSaveButtonState();
+        if (this.mergeViewActive) {
+            this.refreshMergeContent({ force: true, quiet: true, keepDraft: false });
+        } else {
+            this.loadConfigContent({ force: true, keepDraft: false });
+        }
+    },
+
+    openConfigUpload: function() {
+        var self = this;
+        ocOpenConfigUploadModal('ocRefreshConfigSideAfterChange()', function(text, sticky) {
+            self.setSideStatus(text, sticky);
+        });
     },
 
     loadOverwriteFiles: function() {
@@ -1146,10 +1180,10 @@ var ConfigEditor = {
         .catch(function() {});
     },
 
-    updateOverwriteActiveState: function() {
+    updateSideActiveState: function() {
         var list = this.getOverwriteList();
         if (!list) return;
-        var items = list.querySelectorAll('.overwrite-item');
+        var items = list.querySelectorAll('.editor-item');
         for (var i = 0; i < items.length; i++) {
             items[i].classList.toggle('active', items[i].dataset.file === this.currentConfigFile);
         }
@@ -1163,8 +1197,8 @@ var ConfigEditor = {
 
     renderOverwriteCards: function() {
         var self = this;
-        if (!this.overwriteSidePanel) return;
-        var list = document.getElementById('overwrite-side-list');
+        if (!this.isOverwrite || !this.sidePanel) return;
+        var list = document.getElementById('editor-side-list');
         if (!list) return;
         var previousScrollTop = list.scrollTop;
         list.innerHTML = '';
@@ -1174,7 +1208,7 @@ var ConfigEditor = {
 
         var appendAvatar = function(item, name) {
             var avatar = document.createElement('div');
-            avatar.className = 'overwrite-item-avatar';
+            avatar.className = 'editor-item-avatar';
             var letter = (name.charAt(0) || '?').toUpperCase();
             avatar.textContent = letter;
             if (letter.charCodeAt(0) > 0x2e80) {
@@ -1185,29 +1219,29 @@ var ConfigEditor = {
 
         var appendMain = function(item, name, subText, tagText, tagClass) {
             var main = document.createElement('div');
-            main.className = 'overwrite-item-main';
+            main.className = 'editor-item-main';
 
             var line = document.createElement('div');
-            line.className = 'overwrite-item-line';
+            line.className = 'editor-item-line';
 
             var title = document.createElement('div');
-            title.className = 'overwrite-item-title';
+            title.className = 'editor-item-title';
             title.textContent = name;
             line.appendChild(title);
             main.appendChild(line);
 
             var meta = document.createElement('div');
-            meta.className = 'overwrite-item-meta';
+            meta.className = 'editor-item-meta';
 
             if (tagText) {
                 var tag = document.createElement('span');
-                tag.className = 'overwrite-item-tag' + (tagClass ? ' ' + tagClass : '');
+                tag.className = 'editor-item-tag' + (tagClass ? ' ' + tagClass : '');
                 tag.textContent = tagText;
                 meta.appendChild(tag);
             }
 
             var info = document.createElement('div');
-            info.className = 'overwrite-item-sub';
+            info.className = 'editor-item-sub';
             info.textContent = subText;
             meta.appendChild(info);
             main.appendChild(meta);
@@ -1221,7 +1255,7 @@ var ConfigEditor = {
             if (self.currentConfigFile === path) return;
             self.currentConfigFile = path;
             self.loadConfigContent();
-            self.updateOverwriteActiveState();
+            self.updateSideActiveState();
             var configNameElement = document.getElementById('config-file-name');
             if (configNameElement) {
                 configNameElement.textContent = self.formatDisplayName(path);
@@ -1235,7 +1269,7 @@ var ConfigEditor = {
             var customName = self.getOverwriteFileName(customFile);
 
             var customItem = document.createElement('div');
-            customItem.className = 'overwrite-item';
+            customItem.className = 'editor-item';
             customItem.dataset.file = customFile.path;
             customItem.dataset.index = 'custom';
             customItem.title = customName;
@@ -1269,7 +1303,7 @@ var ConfigEditor = {
             var tagClass = registered ? (builtin ? 'builtin' : (dedicated ? 'dedicated' : '')) : '';
 
             var item = document.createElement('div');
-            item.className = 'overwrite-item';
+            item.className = 'editor-item';
             item.dataset.file = file.path;
             item.dataset.index = idx;
             item.title = sub.desc ? name + '\n' + sub.desc : name;
@@ -1364,12 +1398,12 @@ var ConfigEditor = {
             switchLabel.appendChild(switchSpan);
 
             var extra = document.createElement('div');
-            extra.className = 'overwrite-item-extra';
+            extra.className = 'editor-item-extra';
             extra.appendChild(switchLabel);
             itemParts.line.appendChild(extra);
 
             var actions = document.createElement('div');
-            actions.className = 'overwrite-item-actions';
+            actions.className = 'editor-item-actions';
             itemParts.meta.appendChild(actions);
 
             if (sub.type === 'http') {
@@ -1489,7 +1523,7 @@ var ConfigEditor = {
                                     }
                                 }
                                 self.renderOverwriteCards();
-                                self.updateOverwriteActiveState();
+                                self.updateSideActiveState();
                             });
                         } else if (statusText) {
                             statusText.textContent = '<%:Delete failed%>: ' + (data.message || '');
@@ -1507,13 +1541,13 @@ var ConfigEditor = {
 
             if (registered) {
                 var grip = document.createElement('span');
-                grip.className = 'overwrite-item-grip';
+                grip.className = 'editor-item-grip';
                 grip.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>';
                 item.appendChild(grip);
                 item.addEventListener('mousedown', function(e) {
                     if (e.button !== 0) return;
-                    if (touchPrimary && !(e.target.closest && e.target.closest('.overwrite-item-grip'))) return;
-                    if (e.target.closest && e.target.closest('.overwrite-item-actions, .oc-switch')) return;
+                    if (touchPrimary && !(e.target.closest && e.target.closest('.editor-item-grip'))) return;
+                    if (e.target.closest && e.target.closest('.editor-item-actions, .oc-switch')) return;
                     self.beginOverwriteMouseDrag(item, e);
                 });
             }
@@ -1530,7 +1564,7 @@ var ConfigEditor = {
                 if (e.touches.length !== 1) return;
 
                 var target = e.target;
-                var isButton = target.closest('.overwrite-item-actions, .oc-switch');
+                var isButton = target.closest('.editor-item-actions, .oc-switch');
                 if (isButton) return;
 
                 self.beginOverwriteTouchDrag(item, e.touches[0]);
@@ -1557,13 +1591,7 @@ var ConfigEditor = {
             itemCount++;
         });
 
-        if (self.isOverwrite) {
-            self.overwriteSidePanel.classList.remove('oc-hidden');
-        } else {
-            self.overwriteSidePanel.classList.add('oc-hidden');
-        }
-
-        var count = document.getElementById('overwrite-side-count');
+        var count = document.getElementById('editor-side-count');
         if (count) count.textContent = itemCount;
         if (list.scrollTop !== previousScrollTop) list.scrollTop = previousScrollTop;
     },
@@ -1646,13 +1674,13 @@ var ConfigEditor = {
     },
 
     getOverwriteList: function() {
-        return document.getElementById('overwrite-side-list');
+        return document.getElementById('editor-side-list');
     },
 
     getOverwriteModuleItems: function() {
         var list = this.getOverwriteList();
         if (!list) return [];
-        return Array.prototype.slice.call(list.querySelectorAll('.overwrite-item')).filter(function(item) {
+        return Array.prototype.slice.call(list.querySelectorAll('.editor-item')).filter(function(item) {
             return !!(item.dataset && typeof item.dataset.index !== 'undefined' && item.dataset.index !== 'custom');
         });
     },
@@ -1670,7 +1698,7 @@ var ConfigEditor = {
         var list = this.getOverwriteList();
         this.overwriteDrag.insertIndex = null;
         if (!list) return;
-        Array.prototype.slice.call(list.querySelectorAll('.overwrite-drag-line')).forEach(function(line) {
+        Array.prototype.slice.call(list.querySelectorAll('.editor-drag-line')).forEach(function(line) {
             if (line.parentNode) line.parentNode.removeChild(line);
         });
     },
@@ -1683,10 +1711,10 @@ var ConfigEditor = {
         if (insertIndex < 0) insertIndex = 0;
         if (insertIndex > items.length) insertIndex = items.length;
 
-        var line = list.querySelector('.overwrite-drag-line');
+        var line = list.querySelector('.editor-drag-line');
         if (!line) {
             line = document.createElement('div');
-            line.className = 'overwrite-drag-line';
+            line.className = 'editor-drag-line';
             list.appendChild(line);
         }
 

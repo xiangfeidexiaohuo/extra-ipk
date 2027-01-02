@@ -20,6 +20,8 @@ end
 m = Map(openclash, translate("Servers & Groups manage"))
 m.uci = uci
 m.pageaction = false
+-- keep % doubled so the extedit "%s" format strings survive encoded file queries
+local file_query = HTTP.urlencode(file_path):gsub("%%", "%%%%")
 m.redirect = DISP.build_url("admin/services/openclash/servers") .. "?file=" .. HTTP.urlencode(file_path)
 m.description=translate("Attention:")..
 "<br/>"..translate("1. Before modifying the configuration file, please click the button below to read the configuration file")..
@@ -35,7 +37,7 @@ gs.anonymous = true
 gs.addremove = true
 gs.sortable = true
 gs.template = "openclash/tblsection"
-gs.extedit = DISP.build_url("admin/services/openclash/proxy-groups-config/%s").."?file="..file_path
+gs.extedit = DISP.build_url("admin/services/openclash/proxy-groups-config/%s").."?file="..file_query
 function gs.create(self, section)
 	local sid = TypedSection.create(self, section)
 	if sid then
@@ -78,7 +80,7 @@ ps.anonymous = true
 ps.addremove = true
 ps.sortable = true
 ps.template = "openclash/tblsection"
-ps.extedit = DISP.build_url("admin/services/openclash/proxy-providers-config/%s").."?file="..file_path
+ps.extedit = DISP.build_url("admin/services/openclash/proxy-providers-config/%s").."?file="..file_query
 function ps.create(self, section)
 	local sid = TypedSection.create(self, section)
 	if sid then
@@ -120,7 +122,7 @@ ss.anonymous = true
 ss.addremove = true
 ss.sortable = true
 ss.template = "openclash/tblsection"
-ss.extedit = DISP.build_url("admin/services/openclash/proxies-config/%s").."?file="..file_path
+ss.extedit = DISP.build_url("admin/services/openclash/proxies-config/%s").."?file="..file_query
 function ss.create(self, section)
 	local sid = TypedSection.create(self, section)
 	if sid then

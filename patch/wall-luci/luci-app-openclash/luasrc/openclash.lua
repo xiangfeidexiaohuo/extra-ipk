@@ -1124,6 +1124,39 @@ function rename_config_history(old_path, new_path)
 	end
 end
 
+--- Removes a config file, drops its references and selects another file when it was active.
+-- @param cursor UCI cursor used for the committed config changes
+-- @param name String config file name inside /etc/openclash/config/
+-- @return Boolean true when the removal was committed
+function remove_config(cursor, name)
+	local dir = "/etc/openclash/config/"
+	local path = dir .. name
+	local staged = upload_path(dir)
+	if not staged then return false end
+	if not os.rename(path, staged) then unlink(staged); return false end
+	local saved = commit_config_change(cursor, function()
+		local current = cursor:get("openclash", "config", "config_path")
+		if current == path or not current or current == "" or not isfile(current) then
+			local replacement
+			for _, entry in ipairs(listdir(dir)) do
+				if isfile(dir .. entry) then replacement = dir .. entry; break end
+			end
+			if not cursor:set("openclash", "config", "config_path", replacement or (dir .. "config.yaml")) then return false end
+		end
+		return config_refs(path, nil, cursor)
+	end)
+	if not saved then
+		os.rename(staged, path)
+		return false
+	end
+	unlink(staged)
+	local history = detached_config_history(name)
+	if history then unlink(history) end
+	unlink("/etc/openclash/" .. name)
+	SYS.call("/etc/init.d/openclash reload cron >/dev/null 2>&1")
+	return true
+end
+
 -- Stage the selection, subscription references and overwrite matches on one cursor.
 function migrate_config(cursor, old_path, new_path, select_profile)
 	local config = cursor:get_all("openclash", "config")

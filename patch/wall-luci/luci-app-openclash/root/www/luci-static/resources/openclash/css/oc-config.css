@@ -31,6 +31,21 @@
 
 .oc .oc-merge-area {
     height: var(--oc-px-700);
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+    border: var(--oc-px-1) solid var(--border-light);
+    border-radius: var(--radius-lg);
+    background: var(--bg-white);
+}
+
+.oc .oc-merge-editor-host {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-md);
 }
 
 .sub_div {

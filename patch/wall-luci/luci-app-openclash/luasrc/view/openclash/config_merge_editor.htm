@@ -17,6 +17,23 @@
 	</div>
 </div>
 
+<aside class="editor-side oc-hidden" id="editor-side-panel">
+	<div class="editor-side-head">
+		<span class="editor-side-title" id="editor-side-title"><%:Config Files%></span>
+		<span class="editor-side-count" id="editor-side-count"></span>
+		<button type="button" class="icon-btn" id="editor-side-toggle" title="<%:Collapse%>">
+			<svg width="14" height="14"><use href="#oc-icon-sidebar"/></svg>
+		</button>
+	</div>
+	<div class="editor-side-body" id="editor-side-list"></div>
+	<div class="editor-side-foot">
+		<button type="button" class="footer-btn" id="editor-new-file">
+			<svg width="14" height="14"><use href="#oc-icon-add"/></svg>
+			<span id="editor-new-file-label"><%:New Config%></span>
+		</button>
+	</div>
+</aside>
+
 <button type="button" class="oc-usage-help-float" id="oc-merge-toggle-btn" title="<%:Compare%>">
 	<svg width="24" height="24"><use href="#oc-icon-compare"/></svg>
 </button>

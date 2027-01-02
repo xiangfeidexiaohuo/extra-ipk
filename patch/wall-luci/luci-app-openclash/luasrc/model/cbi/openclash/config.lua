@@ -39,29 +39,6 @@ local function default_config_set(f)
 	end
 end
 
-local function remove_config(name)
-	local dir = "/etc/openclash/config/"
-	local path = dir .. name
-	local staged = fs.upload_path(dir)
-	if not staged then return false end
-	if not os.rename(path, staged) then fs.unlink(staged); return false end
-	local saved = fs.commit_config_change(uci, function()
-		local replacement = default_config_path(name)
-		if replacement and not uci:set("openclash", "config", "config_path", replacement) then return false end
-		return fs.config_refs(path, nil, uci)
-	end)
-	if not saved then
-		os.rename(staged, path)
-		return false
-	end
-	fs.unlink(staged)
-	local history = fs.detached_config_history(name)
-	if history then fs.unlink(history) end
-	fs.unlink("/etc/openclash/" .. name)
-	SYS.call("/etc/init.d/openclash reload cron >/dev/null 2>&1")
-	return true
-end
-
 ful = SimpleForm("upload", translate("Config Manage"), nil)
 ful.reset = false
 ful.submit = false
@@ -76,6 +53,15 @@ end
 local dir, fd, clash
 local conf = fs.uci_get_config("config", "config_path")
 if not conf or conf == "" then conf = "/etc/openclash/config/config.yaml" end
+-- the editor side panel switches files in place through ?oc_edit_target=<path>; noparse reads
+-- only the query string so the upload handler below still owns the multipart body
+local edit_target = HTTP.formvalue("oc_edit_target", true)
+if edit_target and edit_target ~= "" then
+	local edit_name = edit_target:match("^/etc/openclash/config/([^/]+)$") or edit_target
+	if fs.is_safe_filename(edit_name) and fs.isfile("/etc/openclash/config/" .. edit_name) then
+		conf = "/etc/openclash/config/" .. edit_name
+	end
+end
 dir = "/etc/openclash/config/"
 proxy_pro_dir="/etc/openclash/proxy_provider/"
 rule_pro_dir="/etc/openclash/rule_provider/"
@@ -349,7 +335,7 @@ btnapply.write = function(self, t)
 		HTTP.close()
 	elseif action == "remove" then
 		local file_name = fs.basename(e[t].name)
-		if not fs.with_config_lock(function() return remove_config(file_name) end) then
+		if not fs.with_config_lock(function() return fs.remove_config(uci, file_name) end) then
 			return self:add_error(t, "invalid", translate("Failed to save"))
 		end
 		table.remove(e,t)

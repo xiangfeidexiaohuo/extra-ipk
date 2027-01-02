@@ -2324,6 +2324,415 @@ html[data-darkmode="true"] .oc #config-mode-tabs .mode-tab.active {
     word-break: break-word;
 }
 
+/* ---- Editor side panel (config editor modal + merge editor page) ---- */
+.oc .editor-side {
+    flex: 0 0 auto;
+    width: var(--oc-px-240);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-white);
+    border: var(--oc-px-1) solid var(--border-light);
+    border-right: none;
+    border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+
+.oc .editor-side.rail {
+    width: var(--oc-px-46);
+}
+
+/* The width steps only narrow the expanded panel. They used to outrank the rail rule
+ * (four classes against three), so on a phone-sized editor body the collapsed strip
+ * stayed 164px wide instead of 46px. */
+.oc .oc-ce-w1 .editor-side:not(.rail) {
+    width: var(--oc-px-208);
+}
+
+.oc .oc-ce-w2 .editor-side:not(.rail) {
+    width: var(--oc-px-184);
+}
+
+.oc .oc-ce-w3 .editor-side:not(.rail) {
+    width: var(--oc-px-164);
+}
+
+.oc .editor-side-head,
+.oc .editor-side-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--tight-gap);
+    height: var(--oc-px-48);
+    padding: 0 var(--oc-px-8);
+    box-sizing: border-box;
+    background: var(--bg-gray);
+}
+
+.oc .editor-side-head {
+    border-bottom: var(--oc-px-1) solid var(--border-light);
+}
+
+.oc .editor-side-foot {
+    border-top: var(--oc-px-1) solid var(--border-light);
+}
+
+.oc .editor-side-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--oc-px-12);
+    font-weight: 600;
+    color: var(--text-title);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.oc .editor-side-count {
+    flex: 0 0 auto;
+    font-size: var(--oc-px-11);
+    line-height: var(--oc-px-16);
+    padding: 0 var(--oc-px-6);
+    border: var(--oc-px-1) solid var(--border-light);
+    border-radius: var(--oc-px-9);
+    background: var(--bg-white);
+    color: var(--text-secondary);
+}
+
+.oc .editor-side-foot .footer-btn {
+    height: var(--oc-px-32);
+    padding: 0 var(--oc-px-10);
+}
+
+.oc .editor-side-body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--oc-px-1);
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: var(--tight-gap);
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--bg-gray);
+    scrollbar-gutter: stable;
+}
+
+.oc .editor-side-body::-webkit-scrollbar {
+    width: var(--oc-px-6);
+}
+
+.oc .editor-side-body::-webkit-scrollbar-track {
+    background: var(--bg-gray);
+    border-radius: var(--oc-px-3);
+}
+
+.oc .editor-side-body::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: var(--oc-px-3);
+}
+
+.oc .editor-side-body::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+}
+
+.oc .editor-drag-line {
+    position: absolute;
+    left: var(--oc-px-4);
+    width: 0;
+    height: var(--oc-px-2);
+    border-radius: var(--oc-px-2);
+    background: var(--primary-color);
+    pointer-events: none;
+    z-index: var(--oc-z-5);
+}
+
+.oc .editor-item-tag {
+    flex: 0 0 auto;
+    padding: 0 var(--oc-px-4);
+    font-size: var(--oc-px-10);
+    line-height: var(--oc-px-14);
+    border: var(--oc-px-1) solid var(--border-light);
+    border-radius: var(--oc-px-7);
+    background: var(--bg-gray);
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.oc .editor-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--tight-gap);
+    padding: var(--oc-px-4) var(--oc-px-6);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background var(--transition-fast);
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.oc .editor-item:hover {
+    background: var(--hover-bg);
+}
+
+.oc .editor-item.active {
+    background: var(--bg-gray);
+}
+
+.oc .editor-item.active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: var(--oc-px-5);
+    bottom: var(--oc-px-5);
+    width: var(--oc-px-3);
+    border-radius: var(--oc-px-2);
+    background: var(--primary-color);
+}
+
+.oc .editor-item.dragging {
+    opacity: 0.55;
+    box-shadow: 0 var(--oc-px-6) var(--oc-px-14) var(--overlay-bg);
+}
+
+.oc .editor-item-grip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: var(--oc-px-16);
+    color: var(--text-secondary);
+    opacity: 0.45;
+    cursor: grab;
+    transition: opacity var(--transition-fast);
+}
+
+.oc .editor-item:hover .editor-item-grip {
+    opacity: 0.9;
+}
+
+.oc .editor-item-grip svg {
+    display: block;
+}
+
+.oc .editor-item-avatar {
+    display: none;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: var(--oc-px-24);
+    height: var(--oc-px-24);
+    border-radius: var(--radius-sm);
+    background: var(--bg-gray);
+    color: var(--text-secondary);
+    font-size: var(--oc-px-12);
+    line-height: normal;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.oc .editor-item-avatar.cjk {
+    font-size: var(--oc-px-13);
+    font-weight: 500;
+}
+
+.oc .editor-item-tag.builtin,
+.oc .editor-item-tag.current {
+    border-color: transparent;
+    background: var(--primary-a30);
+    color: var(--primary-color);
+}
+
+.oc .editor-item-tag.dedicated {
+    border-color: transparent;
+    background: var(--violet-a15);
+    color: var(--violet);
+}
+
+.oc .editor-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: var(--oc-px-2);
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.oc .editor-item-line,
+.oc .editor-item-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--tight-gap);
+    min-width: 0;
+}
+
+.oc .editor-item-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--oc-px-13);
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.oc .editor-item-sub {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: var(--oc-px-11);
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.oc .editor-item-size {
+    flex: 0 0 auto;
+    font-size: var(--oc-px-11);
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+/* Narrow panels reserve 22px for the drag handle; reclaim a few pixels from the
+ * overwrite row so the English tag and source stay on one line. */
+.oc .oc-ce-w3 .editor-item:not(.config-file) {
+    gap: var(--oc-px-4);
+    padding-left: var(--oc-px-4);
+    padding-right: var(--oc-px-4);
+}
+
+.oc .oc-ce-w3 .editor-item:not(.config-file) .editor-item-grip {
+    width: var(--oc-px-14);
+}
+
+.oc .oc-ce-w3 .editor-item .editor-item-meta {
+    flex-wrap: wrap;
+    gap: var(--oc-px-4);
+}
+
+.oc .editor-item.off .editor-item-title {
+    color: var(--text-secondary);
+}
+
+.oc .editor-item.unconfigured .editor-item-title {
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.oc .editor-item.unconfigured .editor-item-avatar {
+    background: transparent;
+    border: var(--oc-px-1) dashed var(--border-color);
+}
+
+.oc .editor-item.unconfigured .editor-item-extra {
+    display: none;
+}
+
+.oc .editor-item-extra {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+}
+
+.oc .editor-item-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--oc-px-2);
+    flex: 0 0 auto;
+    margin-left: auto;
+    opacity: 0.7;
+    transition: opacity var(--transition-fast);
+}
+
+.oc .editor-item:hover .editor-item-actions,
+.oc .editor-item.active .editor-item-actions {
+    opacity: 1;
+}
+
+.oc .editor-item-actions .icon-btn {
+    width: var(--oc-px-18) !important;
+    height: var(--oc-px-18) !important;
+    min-width: var(--oc-px-18) !important;
+    border: none;
+    background: transparent;
+}
+
+.oc .editor-item-actions .icon-btn svg {
+    width: var(--oc-px-11) !important;
+    height: var(--oc-px-11) !important;
+}
+
+@media (hover: none) {
+    .oc .editor-item-actions {
+        opacity: 1;
+    }
+
+    .oc .editor-item-actions .icon-btn {
+        width: var(--oc-px-22) !important;
+        height: var(--oc-px-22) !important;
+        min-width: var(--oc-px-22) !important;
+    }
+
+    .oc .editor-item-actions .icon-btn svg {
+        width: var(--oc-px-13) !important;
+        height: var(--oc-px-13) !important;
+    }
+}
+
+.oc .editor-side.rail .editor-side-title,
+.oc .editor-side.rail .editor-side-count,
+.oc .editor-side.rail .editor-item-main,
+.oc .editor-side.rail .footer-btn span {
+    display: none;
+}
+
+.oc .editor-side.rail .editor-side-head {
+    justify-content: center;
+    padding: 0 var(--oc-px-4);
+}
+
+.oc .editor-side.rail .editor-side-foot {
+    padding: 0 var(--oc-px-8);
+}
+
+.oc .editor-side.rail .editor-side-foot .footer-btn {
+    padding: 0;
+}
+
+.oc .editor-side.rail .editor-side-body {
+    scrollbar-gutter: auto;
+}
+
+.oc .editor-side.rail .editor-item {
+    justify-content: center;
+    padding: var(--oc-px-4) 0;
+}
+
+.oc .editor-side.rail .editor-item-grip {
+    display: none;
+}
+
+.oc .editor-side.rail .editor-item.active {
+    background: transparent;
+}
+
+.oc .editor-side.rail .editor-item.active::before {
+    display: none;
+}
+
+.oc .editor-side.rail .editor-item-avatar {
+    display: flex;
+}
+
+.oc .editor-side.rail .editor-item.active .editor-item-avatar {
+    background: var(--primary-color);
+    color: var(--text-on-primary);
+}
+
 .oc #config-mode-tabs .mode-tabs {
     width: 100%;
     margin: 0 auto;
@@ -2531,6 +2940,10 @@ ul {
     .oc .oc-float-stack .oc-usage-help-float svg,
         .oc #oc-merge-toggle-btn.oc-usage-help-float svg { width: var(--oc-px-22); height: var(--oc-px-22); }
     .oc .config-file-name { max-width: 100%; font-size: var(--oc-px-18); }
+    /* editor side panel */
+    .oc .editor-side.rail { width: var(--oc-px-42); }
+    .oc .editor-side-head,
+        .oc .editor-side-foot { height: var(--oc-px-44); }
     /* config_upload.htm */
     .oc .form-help { font-size: var(--oc-px-11); margin-bottom: var(--oc-px-10); gap: var(--oc-px-6); }
     .oc .form-help::before { width: var(--oc-px-11); height: var(--oc-px-11); margin-top: var(--oc-px-1); }

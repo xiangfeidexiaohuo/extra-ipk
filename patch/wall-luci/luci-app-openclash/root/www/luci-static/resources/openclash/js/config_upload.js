@@ -3044,6 +3044,8 @@ var ConfigUploader = {
                 return;
             }
             if (!self.overlay.classList.contains('show')) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
             if (self.isProcessing) {
                 self.nudgeClose();
                 return;
@@ -3859,6 +3861,9 @@ var ConfigUploader = {
         var path = String(file).charAt(0) === '/' ? String(file) : '/etc/openclash/config/' + file;
         if (window.ConfigEditor && typeof window.ConfigEditor.refreshIfOpen === 'function') {
             window.ConfigEditor.refreshIfOpen(path, { quiet: true, keepDraft: true });
+        }
+        if (typeof ocNotifyMergeConfigFileChanged === 'function') {
+            ocNotifyMergeConfigFileChanged(path);
         }
     },
 
